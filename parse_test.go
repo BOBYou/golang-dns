@@ -5,12 +5,16 @@
 package dns
 
 import (
+	"bytes"
+	"encoding/hex"
 	"fmt"
+	"math/rand"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/quick"
 	"time"
 )
 
@@ -32,6 +36,19 @@ func TestDotInName(t *testing.T) {
 	if dom != "aa\\.bb.nl." {
 		t.Log("Dot should have been escaped: " + dom)
 		t.Fail()
+	}
+}
+
+func TestDotLastInLabel(t *testing.T) {
+	sample := "aa\\..au."
+	buf := make([]byte, 20)
+	_, err := PackDomainName(sample, buf, 0, nil, false)
+	if err != nil {
+		t.Fatalf("Unexpected error packing domain: %s", err)
+	}
+	dom, _, _ := UnpackDomainName(buf, 0)
+	if dom != sample {
+		t.Fatalf("Unpacked domain `%s' doesn't match packed domain", dom)
 	}
 }
 
@@ -79,6 +96,209 @@ func TestDomainName(t *testing.T) {
 	}
 }
 
+func TestDomainNameAndTXTEscapes(t *testing.T) {
+	tests := []byte{'.', '(', ')', ';', ' ', '@', '"', '\\', '\t', '\r', '\n', 0, 255}
+	for _, b := range tests {
+		rrbytes := []byte{
+			1, b, 0, // owner
+			byte(TypeTXT >> 8), byte(TypeTXT),
+			byte(ClassINET >> 8), byte(ClassINET),
+			0, 0, 0, 1, // TTL
+			0, 2, 1, b, // Data
+		}
+		rr1, _, err := UnpackRR(rrbytes, 0)
+		if err != nil {
+			panic(err)
+		}
+		s := rr1.String()
+		rr2, err := NewRR(s)
+		if err != nil {
+			t.Logf("Error parsing unpacked RR's string: %v", err)
+			t.Logf(" Bytes: %v\n", rrbytes)
+			t.Logf("String: %v\n", s)
+			t.Fail()
+		}
+		repacked := make([]byte, len(rrbytes))
+		if _, err := PackRR(rr2, repacked, 0, nil, false); err != nil {
+			t.Logf("Error packing parsed RR: %v", err)
+			t.Logf(" Original Bytes: %v\n", rrbytes)
+			t.Logf("Unpacked Struct: %V\n", rr1)
+			t.Logf("  Parsed Struct: %V\n", rr2)
+			t.Fail()
+		}
+		if !bytes.Equal(repacked, rrbytes) {
+			t.Log("Packed bytes don't match original bytes")
+			t.Logf(" Original bytes: %v", rrbytes)
+			t.Logf("   Packed bytes: %v", repacked)
+			t.Logf("Unpacked struct: %V", rr1)
+			t.Logf("  Parsed struct: %V", rr2)
+			t.Fail()
+		}
+	}
+}
+
+func GenerateDomain(r *rand.Rand, size int) []byte {
+	dnLen := size % 70 // artificially limit size so there's less to intrepret if a failure occurs
+	var dn []byte
+	done := false
+	for i := 0; i < dnLen && !done; {
+		max := dnLen - i
+		if max > 63 {
+			max = 63
+		}
+		lLen := max
+		if lLen != 0 {
+			lLen = int(r.Int31()) % max
+		}
+		done = lLen == 0
+		if done {
+			continue
+		}
+		l := make([]byte, lLen+1)
+		l[0] = byte(lLen)
+		for j := 0; j < lLen; j++ {
+			l[j+1] = byte(rand.Int31())
+		}
+		dn = append(dn, l...)
+		i += 1 + lLen
+	}
+	return append(dn, 0)
+}
+
+func TestDomainQuick(t *testing.T) {
+	r := rand.New(rand.NewSource(0))
+	f := func(l int) bool {
+		db := GenerateDomain(r, l)
+		ds, _, err := UnpackDomainName(db, 0)
+		if err != nil {
+			panic(err)
+		}
+		buf := make([]byte, 255)
+		off, err := PackDomainName(ds, buf, 0, nil, false)
+		if err != nil {
+			t.Logf("Error packing domain: %s", err.Error())
+			t.Logf(" Bytes: %v\n", db)
+			t.Logf("String: %v\n", ds)
+			return false
+		}
+		if !bytes.Equal(db, buf[:off]) {
+			t.Logf("Repacked domain doesn't match original:")
+			t.Logf("Src Bytes: %v", db)
+			t.Logf("   String: %v", ds)
+			t.Logf("Out Bytes: %v", buf[:off])
+			return false
+		}
+		return true
+	}
+	if err := quick.Check(f, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func GenerateTXT(r *rand.Rand, size int) []byte {
+	rdLen := size % 300 // artificially limit size so there's less to intrepret if a failure occurs
+	var rd []byte
+	for i := 0; i < rdLen; {
+		max := rdLen - 1
+		if max > 255 {
+			max = 255
+		}
+		sLen := max
+		if max != 0 {
+			sLen = int(r.Int31()) % max
+		}
+		s := make([]byte, sLen+1)
+		s[0] = byte(sLen)
+		for j := 0; j < sLen; j++ {
+			s[j+1] = byte(rand.Int31())
+		}
+		rd = append(rd, s...)
+		i += 1 + sLen
+	}
+	return rd
+}
+
+func TestTXTRRQuick(t *testing.T) {
+	s := rand.NewSource(0)
+	r := rand.New(s)
+	typeAndClass := []byte{
+		byte(TypeTXT >> 8), byte(TypeTXT),
+		byte(ClassINET >> 8), byte(ClassINET),
+		0, 0, 0, 1, // TTL
+	}
+	f := func(l int) bool {
+		owner := GenerateDomain(r, l)
+		rdata := GenerateTXT(r, l)
+		rrbytes := make([]byte, 0, len(owner)+2+2+4+2+len(rdata))
+		rrbytes = append(rrbytes, owner...)
+		rrbytes = append(rrbytes, typeAndClass...)
+		rrbytes = append(rrbytes, byte(len(rdata)>>8))
+		rrbytes = append(rrbytes, byte(len(rdata)))
+		rrbytes = append(rrbytes, rdata...)
+		rr, _, err := UnpackRR(rrbytes, 0)
+		if err != nil {
+			panic(err)
+		}
+		buf := make([]byte, len(rrbytes)*3)
+		off, err := PackRR(rr, buf, 0, nil, false)
+		if err != nil {
+			t.Logf("Pack Error: %s\nRR: %V", err.Error(), rr)
+			return false
+		}
+		buf = buf[:off]
+		if !bytes.Equal(buf, rrbytes) {
+			t.Logf("Packed bytes don't match original bytes")
+			t.Logf("Src Bytes: %v", rrbytes)
+			t.Logf("   Struct: %V", rr)
+			t.Logf("Out Bytes: %v", buf)
+			return false
+		}
+		if len(rdata) == 0 {
+			// string'ing won't produce any data to parse
+			return true
+		}
+		rrString := rr.String()
+		rr2, err := NewRR(rrString)
+		if err != nil {
+			t.Logf("Error parsing own output: %s", err.Error())
+			t.Logf("Struct: %V", rr)
+			t.Logf("String: %v", rrString)
+			return false
+		}
+		if rr2.String() != rrString {
+			t.Logf("Parsed rr.String() doesn't match original string")
+			t.Logf("Original: %v", rrString)
+			t.Logf("  Parsed: %v", rr2.String())
+			return false
+		}
+
+		buf = make([]byte, len(rrbytes)*3)
+		off, err = PackRR(rr2, buf, 0, nil, false)
+		if err != nil {
+			t.Logf("Error packing parsed rr: %s", err.Error())
+			t.Logf("Unpacked Struct: %V", rr)
+			t.Logf("         String: %v", rrString)
+			t.Logf("  Parsed Struct: %V", rr2)
+			return false
+		}
+		buf = buf[:off]
+		if !bytes.Equal(buf, rrbytes) {
+			t.Logf("Parsed packed bytes don't match original bytes")
+			t.Logf("   Source Bytes: %v", rrbytes)
+			t.Logf("Unpacked Struct: %V", rr)
+			t.Logf("         String: %v", rrString)
+			t.Logf("  Parsed Struct: %V", rr2)
+			t.Logf(" Repacked Bytes: %v", buf)
+			return false
+		}
+		return true
+	}
+	c := &quick.Config{MaxCountScale: 10}
+	if err := quick.Check(f, c); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestParseDirectiveMisc(t *testing.T) {
 	tests := map[string]string{
 		"$ORIGIN miek.nl.\na IN NS b": "a.miek.nl.\t3600\tIN\tNS\tb.miek.nl.",
@@ -110,7 +330,7 @@ func TestParseDirectiveMisc(t *testing.T) {
 	}
 }
 
-func TestParseNSEC(t *testing.T) {
+func TestNSEC(t *testing.T) {
 	nsectests := map[string]string{
 		"nl. IN NSEC3PARAM 1 0 5 30923C44C6CBBB8F":                                                                                                 "nl.\t3600\tIN\tNSEC3PARAM\t1 0 5 30923C44C6CBBB8F",
 		"p2209hipbpnm681knjnu0m1febshlv4e.nl. IN NSEC3 1 1 5 30923C44C6CBBB8F P90DG1KE8QEAN0B01613LHQDG0SOJ0TA NS SOA TXT RRSIG DNSKEY NSEC3PARAM": "p2209hipbpnm681knjnu0m1febshlv4e.nl.\t3600\tIN\tNSEC3\t1 1 5 30923C44C6CBBB8F P90DG1KE8QEAN0B01613LHQDG0SOJ0TA NS SOA TXT RRSIG DNSKEY NSEC3PARAM",
@@ -179,6 +399,7 @@ func TestQuotes(t *testing.T) {
 		`t.example.com. IN TXT "a bc"`: "t.example.com.\t3600\tIN\tTXT\t\"a bc\"",
 		`t.example.com. IN TXT "a
  bc"`: "t.example.com.\t3600\tIN\tTXT\t\"a\\n bc\"",
+		`t.example.com. IN TXT ""`:                                                           "t.example.com.\t3600\tIN\tTXT\t\"\"",
 		`t.example.com. IN TXT "a"`:                                                          "t.example.com.\t3600\tIN\tTXT\t\"a\"",
 		`t.example.com. IN TXT "aa"`:                                                         "t.example.com.\t3600\tIN\tTXT\t\"aa\"",
 		`t.example.com. IN TXT "aaa" ;`:                                                      "t.example.com.\t3600\tIN\tTXT\t\"aaa\"",
@@ -209,7 +430,32 @@ func TestQuotes(t *testing.T) {
 	}
 }
 
-func TestParseBrace(t *testing.T) {
+func TestParseClass(t *testing.T) {
+	tests := map[string]string{
+		"t.example.com. IN A 127.0.0.1": "t.example.com.	3600	IN	A	127.0.0.1",
+		"t.example.com. CS A 127.0.0.1": "t.example.com.	3600	CS	A	127.0.0.1",
+		"t.example.com. CH A 127.0.0.1": "t.example.com.	3600	CH	A	127.0.0.1",
+		// ClassANY can not occur in zone files
+		// "t.example.com. ANY A 127.0.0.1": "t.example.com.	3600	ANY	A	127.0.0.1",
+		"t.example.com. NONE A 127.0.0.1": "t.example.com.	3600	NONE	A	127.0.0.1",
+	}
+	for i, o := range tests {
+		rr, e := NewRR(i)
+		if e != nil {
+			t.Log("Failed to parse RR: " + e.Error())
+			t.Fail()
+			continue
+		}
+		if rr.String() != o {
+			t.Logf("`%s' should be equal to\n`%s', but is\n`%s'\n", i, o, rr.String())
+			t.Fail()
+		} else {
+			t.Logf("RR is OK: `%s'", rr.String())
+		}
+	}
+}
+
+func TestBrace(t *testing.T) {
 	tests := map[string]string{
 		"(miek.nl.) 3600 IN A 127.0.1.1":                 "miek.nl.\t3600\tIN\tA\t127.0.1.1",
 		"miek.nl. (3600) IN MX (10) elektron.atoom.net.": "miek.nl.\t3600\tIN\tMX\t10 elektron.atoom.net.",
@@ -220,11 +466,11 @@ func TestParseBrace(t *testing.T) {
 		"_ssh._tcp.local. 60 IN (PTR) stora._ssh._tcp.local.": "_ssh._tcp.local.\t60\tIN\tPTR\tstora._ssh._tcp.local.",
 		"miek.nl. NS ns.miek.nl":                              "miek.nl.\t3600\tIN\tNS\tns.miek.nl.",
 		`(miek.nl.) (
-                        (IN) 
+                        (IN)
                         (AAAA)
                         (::1) )`: "miek.nl.\t3600\tIN\tAAAA\t::1",
 		`(miek.nl.) (
-                        (IN) 
+                        (IN)
                         (AAAA)
                         (::1))`: "miek.nl.\t3600\tIN\tAAAA\t::1",
 		"miek.nl. IN AAAA ::2": "miek.nl.\t3600\tIN\tAAAA\t::2",
@@ -282,35 +528,18 @@ func TestParseFailure(t *testing.T) {
 	}
 }
 
-/*
-// A bit useless, how to use b.N?. It always returns 0
-func BenchmarkZoneParsing(b *testing.B) {
-	b.StopTimer()
-	f, err := os.Open("t/miek.nl.signed_test")
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	b.StartTimer()
-	for i := 0; i < b.N; i++ {
-		to := ParseZone(f, "", "t/miek.nl.signed_test")
-		for _ = range to {
-		}
-	}
-}
-*/
-
 func TestZoneParsing(t *testing.T) {
-	f, err := os.Open("t/miek.nl.signed_test")
+	f, err := os.Open("test.db")
 	if err != nil {
 		return
 	}
 	defer f.Close()
 	start := time.Now().UnixNano()
-	to := ParseZone(f, "", "t/miek.nl.signed_test")
+	to := ParseZone(f, "", "test.db")
 	var i int
 	for x := range to {
-		t.Logf("%s\n", x.RR)
+		x = x
+		//t.Logf("%s\n", x.RR)
 		i++
 	}
 	delta := time.Now().UnixNano() - start
@@ -339,7 +568,7 @@ name.	10800	IN	NS	name.
                         NS      d6.nstld.com.
                         NS      f6.nstld.com.
                         NS      m6.nstld.com.
-( 
+(
 			NS	m7.nstld.com.
 )
 $ORIGIN name.
@@ -394,6 +623,44 @@ b1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D
 	// www.example.com.	3600	IN	HIP	 2 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc5EMzxTs9LBPCIkOFH8cIvM4p9+LrV4e19WzK00+CI6zBCQTdtWsuxKbWIy87UOoJTwkUs7lBu+Upr1gsNrut79ryra+bSRGQb1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D rvs.example.com.
 }
 
+func TestHIP(t *testing.T) {
+	h := `www.example.com.      IN  HIP ( 2 200100107B1A74DF365639CC39F1D578
+                                AwEAAbdxyhNuSutc5EMzxTs9LBPCIkOFH8cIvM4p
+9+LrV4e19WzK00+CI6zBCQTdtWsuxKbWIy87UOoJTwkUs7lBu+Upr1gsNrut79ryra+bSRGQ
+b1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D
+                                rvs1.example.com.
+                                rvs2.example.com. )`
+	rr, err := NewRR(h)
+	if err != nil {
+		t.Fatalf("Failed to parse RR: %s", err)
+	}
+	t.Logf("RR: %s", rr)
+	msg := new(Msg)
+	msg.Answer = []RR{rr, rr}
+	bytes, err := msg.Pack()
+	if err != nil {
+		t.Fatalf("Failed to pack msg: %s", err)
+	}
+	if err := msg.Unpack(bytes); err != nil {
+		t.Fatalf("Failed to unpack msg: %s", err)
+	}
+	if len(msg.Answer) != 2 {
+		t.Fatalf("2 answers expected: %V", msg)
+	}
+	for i, rr := range msg.Answer {
+		rr := rr.(*HIP)
+		t.Logf("RR: %s", rr)
+		if l := len(rr.RendezvousServers); l != 2 {
+			t.Fatalf("2 servers expected, only %d in record %d:\n%V", l, i, msg)
+		}
+		for j, s := range []string{"rvs1.example.com.", "rvs2.example.com."} {
+			if rr.RendezvousServers[j] != s {
+				t.Fatalf("Expected server %d of record %d to be %s:\n%V", j, i, s, msg)
+			}
+		}
+	}
+}
+
 func ExampleSOA() {
 	s := "example.com. 1000 SOA master.example.com. admin.example.com. 1 4294967294 4294967293 4294967295 100"
 	if soa, err := NewRR(s); err == nil {
@@ -419,7 +686,7 @@ func TestLineNumberError2(t *testing.T) {
 		"example.com. 1000 SO master.example.com. admin.example.com. 1 4294967294 4294967293 4294967295 100": "dns: expecting RR type or class, not this...: \"SO\" at line: 1:21",
 		"example.com 1000 IN TALINK a.example.com. b..example.com.":                                          "dns: bad TALINK NextName: \"b..example.com.\" at line: 1:57",
 		"example.com 1000 IN TALINK ( a.example.com. b..example.com. )":                                      "dns: bad TALINK NextName: \"b..example.com.\" at line: 1:60",
-		`example.com 1000 IN TALINK ( a.example.com. 
+		`example.com 1000 IN TALINK ( a.example.com.
 	bb..example.com. )`: "dns: bad TALINK NextName: \"bb..example.com.\" at line: 2:18",
 		// This is a bug, it should report an error on line 1, but the new is already processed.
 		`example.com 1000 IN TALINK ( a.example.com.  b...example.com.
@@ -562,6 +829,11 @@ func TestParseBackslash(t *testing.T) {
 	} else {
 		t.Logf("Parsed %s\n", r.String())
 	}
+	if r, e := NewRR(`m\ @\ iek.nl. IN 3600 A 127.0.0.1`); e != nil {
+		t.Fatalf("Could not create RR with \\ and \\@ in it")
+	} else {
+		t.Logf("Parsed %s\n", r.String())
+	}
 }
 
 func TestILNP(t *testing.T) {
@@ -587,6 +859,53 @@ func TestILNP(t *testing.T) {
 			if t1 != r.String() {
 				t.Fatalf("Strings should be equal %s %s", t1, r.String())
 			}
+		}
+	}
+}
+
+func TestNsapGposEidNimloc(t *testing.T) {
+	dt := map[string]string{
+		"foo.bar.com.    IN  NSAP   21 47000580ffff000000321099991111222233334444": "foo.bar.com.\t3600\tIN\tNSAP\t21 47000580ffff000000321099991111222233334444",
+		"host.school.de  IN  NSAP   17 39276f3100111100002222333344449876":         "host.school.de.\t3600\tIN\tNSAP\t17 39276f3100111100002222333344449876",
+		"444433332222111199990123000000ff. NSAP-PTR foo.bar.com.":                  "444433332222111199990123000000ff.\t3600\tIN\tNSAP-PTR\tfoo.bar.com.",
+		"lillee. IN  GPOS -32.6882 116.8652 10.0":                                  "lillee.\t3600\tIN\tGPOS\t-32.6882 116.8652 10.0",
+		"hinault. IN GPOS -22.6882 116.8652 250.0":                                 "hinault.\t3600\tIN\tGPOS\t-22.6882 116.8652 250.0",
+		"VENERA.   IN NIMLOC  75234159EAC457800920":                                "VENERA.\t3600\tIN\tNIMLOC\t75234159EAC457800920",
+		"VAXA.     IN EID     3141592653589793":                                    "VAXA.\t3600\tIN\tEID\t3141592653589793",
+	}
+	for i, o := range dt {
+		rr, e := NewRR(i)
+		if e != nil {
+			t.Log("Failed to parse RR: " + e.Error())
+			t.Fail()
+			continue
+		}
+		if rr.String() != o {
+			t.Logf("`%s' should be equal to\n`%s', but is     `%s'\n", i, o, rr.String())
+			t.Fail()
+		} else {
+			t.Logf("RR is OK: `%s'", rr.String())
+		}
+	}
+}
+
+func TestPX(t *testing.T) {
+	dt := map[string]string{
+		"*.net2.it. IN PX 10 net2.it. PRMD-net2.ADMD-p400.C-it.":      "*.net2.it.\t3600\tIN\tPX\t10 net2.it. PRMD-net2.ADMD-p400.C-it.",
+		"ab.net2.it. IN PX 10 ab.net2.it. O-ab.PRMD-net2.ADMDb.C-it.": "ab.net2.it.\t3600\tIN\tPX\t10 ab.net2.it. O-ab.PRMD-net2.ADMDb.C-it.",
+	}
+	for i, o := range dt {
+		rr, e := NewRR(i)
+		if e != nil {
+			t.Log("Failed to parse RR: " + e.Error())
+			t.Fail()
+			continue
+		}
+		if rr.String() != o {
+			t.Logf("`%s' should be equal to\n`%s', but is     `%s'\n", i, o, rr.String())
+			t.Fail()
+		} else {
+			t.Logf("RR is OK: `%s'", rr.String())
 		}
 	}
 }
@@ -679,7 +998,7 @@ func TestTXT(t *testing.T) {
 		if rr.String() != `_raop._tcp.local.	60	IN	TXT	"single value"` {
 			t.Error("Bad representation of TXT record:", rr.String())
 		}
-		if rr.len() == 10 {
+		if rr.len() != 28+1+12 {
 			t.Error("Bad size of serialized record:", rr.len())
 		}
 	}
@@ -699,22 +1018,47 @@ func TestTXT(t *testing.T) {
 		if rr.String() != `_raop._tcp.local.	60	IN	TXT	"a=1" "b=2" "c=3" "d=4"` {
 			t.Error("Bad representation of TXT multi value record:", rr.String())
 		}
-		if rr.len() != 44 {
+		if rr.len() != 28+1+3+1+3+1+3+1+3 {
 			t.Error("Bad size of serialized multi value record:", rr.len())
+		}
+	}
+
+	// Test empty-string in TXT record
+	rr, err = NewRR(`_raop._tcp.local. 60 IN TXT ""`)
+	if err != nil {
+		t.Error("Failed to parse empty-string TXT record", err)
+	} else if rr, ok := rr.(*TXT); !ok {
+		t.Error("Wrong type, record should be of type TXT")
+	} else {
+		if len(rr.Txt) != 1 {
+			t.Error("Bad size of TXT empty-string value:", len(rr.Txt))
+		} else if rr.Txt[0] != "" {
+			t.Error("Bad value for empty-string TXT record")
+		}
+		if rr.String() != `_raop._tcp.local.	60	IN	TXT	""` {
+			t.Error("Bad representation of empty-string TXT record:", rr.String())
+		}
+		if rr.len() != 28+1 {
+			t.Error("Bad size of serialized record:", rr.len())
 		}
 	}
 }
 
-func TestRR(t *testing.T) {
-	rr, err := NewRR("example.com IN TYPE1234 \\# 4 aabbccdd")
-	if err == nil {
-		t.Log("%s\n", rr.String())
-	} else {
-		t.Error("Failed to parse TYPE1234 RR: ", err.Error())
+func TestTypeXXXX(t *testing.T) {
+	_, err := NewRR("example.com IN TYPE1234 \\# 4 aabbccdd")
+	if err != nil {
+		t.Logf("Failed to parse TYPE1234 RR: ", err.Error())
+		t.Fail()
 	}
-	rr, err = NewRR("example.com IN TYPE1 \\# 4 0a000001")
+	_, err = NewRR("example.com IN TYPE655341 \\# 8 aabbccddaabbccdd")
 	if err == nil {
-		t.Error("This should not work")
+		t.Logf("This should not work, for TYPE655341")
+		t.Fail()
+	}
+	_, err = NewRR("example.com IN TYPE1 \\# 4 0a000001")
+	if err == nil {
+		t.Logf("This should not work")
+		t.Fail()
 	}
 }
 
@@ -750,5 +1094,65 @@ func TestDigit(t *testing.T) {
 		if r1.Header().Ttl != 100 {
 			t.Fatalf("Ttl should %d, is %d", 100, r1.Header().Ttl)
 		}
+	}
+}
+
+func TestParseRRSIGTimestamp(t *testing.T) {
+	tests := map[string]bool{
+		`miek.nl.  IN RRSIG SOA 8 2 43200 20140210031301 20140111031301 12051 miek.nl. MVZUyrYwq0iZhMFDDnVXD2BvuNiUJjSYlJAgzyAE6CF875BMvvZa+Sb0 RlSCL7WODQSQHhCx/fegHhVVF+Iz8N8kOLrmXD1+jO3Bm6Prl5UhcsPx WTBsg/kmxbp8sR1kvH4oZJtVfakG3iDerrxNaf0sQwhZzyfJQAqpC7pcBoc=`: true,
+		`miek.nl.  IN RRSIG SOA 8 2 43200 315565800 4102477800 12051 miek.nl. MVZUyrYwq0iZhMFDDnVXD2BvuNiUJjSYlJAgzyAE6CF875BMvvZa+Sb0 RlSCL7WODQSQHhCx/fegHhVVF+Iz8N8kOLrmXD1+jO3Bm6Prl5UhcsPx WTBsg/kmxbp8sR1kvH4oZJtVfakG3iDerrxNaf0sQwhZzyfJQAqpC7pcBoc=`:          true,
+	}
+	for r, _ := range tests {
+		_, e := NewRR(r)
+		if e != nil {
+			t.Fail()
+			t.Logf("%s\n", e.Error())
+		}
+	}
+}
+
+func TestTxtEqual(t *testing.T) {
+	rr1 := new(TXT)
+	rr1.Hdr = RR_Header{Name: ".", Rrtype: TypeTXT, Class: ClassINET, Ttl: 0}
+	rr1.Txt = []string{"a\"a", "\"", "b"}
+	rr2, _ := NewRR(rr1.String())
+	if rr1.String() != rr2.String() {
+		t.Logf("These two TXT records should match")
+		t.Logf("\n%s\n%s\n", rr1.String(), rr2.String())
+		t.Fail() // This is not an error, but keep this test.
+	}
+	t.Logf("\n%s\n%s\n", rr1.String(), rr2.String())
+}
+
+func TestTxtLong(t *testing.T) {
+	rr1 := new(TXT)
+	rr1.Hdr = RR_Header{Name: ".", Rrtype: TypeTXT, Class: ClassINET, Ttl: 0}
+	// Make a long txt record, this breaks when sending the packet,
+	// but not earlier.
+	rr1.Txt = []string{"start-"}
+	for i := 0; i < 200; i++ {
+		rr1.Txt[0] += "start-"
+	}
+	str := rr1.String()
+	if len(str) < len(rr1.Txt[0]) {
+		t.Logf("String conversion should just work")
+		t.Fail()
+	}
+}
+
+func TestMalformedPackets(t *testing.T) {
+	var packets = []string{
+		"0021641c0000000100000000000078787878787878787878787303636f6d0000100001",
+	}
+
+	// com = 63 6f 6d
+	for _, packet := range packets {
+		data, _ := hex.DecodeString(packet)
+		//		for _, v := range data {
+		//			t.Logf("%s ", string(v))
+		//		}
+		var msg Msg
+		msg.Unpack(data)
+		//		println(msg.String())
 	}
 }

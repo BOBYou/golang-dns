@@ -8,7 +8,7 @@
 // The package allows complete control over what is send out to the DNS. The package
 // API follows the less-is-more principle, by presenting a small, clean interface.
 //
-// The package dns supports (asynchronous) querying/replying, incoming/outgoing AXFR/IXFR,
+// The package dns supports (asynchronous) querying/replying, incoming/outgoing zone transfers,
 // TSIG, EDNS0, dynamic updates, notifies and DNSSEC validation/signing.
 // Note that domain names MUST be fully qualified, before sending them, unqualified
 // names in a message will result in a packing failure.
@@ -18,7 +18,7 @@
 //
 //      r := new(dns.MX)
 //      r.Hdr = dns.RR_Header{Name: "miek.nl.", Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 3600}
-//      r.Pref = 10
+//      r.Preference = 10
 //      r.Mx = "mx.miek.nl."
 //
 // Or directly from a string:
@@ -36,7 +36,7 @@
 // In the DNS messages are exchanged, these messages contain resource
 // records (sets).  Use pattern for creating a message:
 //
-//      m := dns.new(Msg)
+//      m := new(dns.Msg)
 //      m.SetQuestion("miek.nl.", dns.TypeMX)
 //
 // Or when not certain if the domain name is fully qualified:
@@ -61,12 +61,18 @@
 //      c := new(Client)
 //      in, rtt, err := c.Exchange(m1, "127.0.0.1:53")
 //
-// For asynchronous queries it is easy to wrap Exchange() in a goroutine. Suppressing
+// Suppressing
 // multiple outstanding queries (with the same question, type and class) is as easy as setting:
 //
 //	c.SingleInflight = true
 //
-// A dns message consists out of four sections.
+// If these "advanced" features are not needed, a simple UDP query can be send,
+// with:
+//
+//	in, err := dns.Exchange(m1, "127.0.0.1:53")
+//
+// When this functions returns you will get dns message. A dns message consists
+// out of four sections.
 // The question section: in.Question, the answer section: in.Answer,
 // the authority section: in.Ns and the additional section: in.Extra.
 //
@@ -77,6 +83,20 @@
 //	if t, ok := in.Answer[0].(*dns.TXT); ok {
 //		// do something with t.Txt
 //	}
+//
+// Domain Name and TXT Character String Representations
+//
+// Both domain names and TXT character strings are converted to presentation
+// form both when unpacked and when converted to strings.
+//
+// For TXT character strings, tabs, carriage returns and line feeds will be
+// converted to \t, \r and \n respectively. Back slashes and quotations marks
+// will be escaped. Bytes below 32 and above 127 will be converted to \DDD
+// form.
+//
+// For domain names, in addition to the above rules brackets, periods,
+// spaces, semicolons and the at symbol are escaped.
+//
 package dns
 
 import (
@@ -85,8 +105,8 @@ import (
 
 const (
 	year68         = 1 << 31 // For RFC1982 (Serial Arithmetic) calculations in 32 bits.
-	DefaultMsgSize = 4096    // Standard default for larger than 512 packets.
-	udpMsgSize     = 512     // Default buffer size for servers receiving UDP packets.
+	DefaultMsgSize = 4096    // Standard default for larger than 512 bytes.
+	MinMsgSize     = 512     // Minimal size of a DNS packet.
 	MaxMsgSize     = 65536   // Largest possible DNS packet.
 	defaultTtl     = 3600    // Default TTL.
 )
@@ -148,11 +168,7 @@ func (h *RR_Header) String() string {
 		// and maybe other things
 	}
 
-	if len(h.Name) == 0 {
-		s += ".\t"
-	} else {
-		s += h.Name + "\t"
-	}
+	s += sprintName(h.Name) + "\t"
 	s += strconv.FormatInt(int64(h.Ttl), 10) + "\t"
 	s += Class(h.Class).String() + "\t"
 	s += Type(h.Rrtype).String() + "\t"

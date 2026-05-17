@@ -7,6 +7,8 @@
 package dns
 
 import (
+	"bytes"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -44,6 +46,7 @@ type response struct {
 	tsigSecret     map[string]string // the tsig secrets
 	udp            *net.UDPConn      // i/o connection if UDP was used
 	tcp            *net.TCPConn      // i/o connection if TCP was used
+	udpSession     *sessionUDP       // oob data to get egress interface right
 	remoteAddr     net.Addr          // address of the client
 }
 
@@ -65,12 +68,6 @@ func NewServeMux() *ServeMux { return &ServeMux{z: make(map[string]Handler), m: 
 // DefaultServeMux is the default ServeMux used by Serve.
 var DefaultServeMux = NewServeMux()
 
-// Authors is a list of authors that helped create or make Go DNS better.
-var Authors = []string{"Miek Gieben", "Ask Bjørn Hansen", "Dave Cheney", "Dusty Wilson", "Peter van Dijk"}
-
-// Version holds the current version.
-var Version = "v1.2"
-
 // The HandlerFunc type is an adapter to allow the use of
 // ordinary functions as DNS handlers.  If f is a function
 // with the appropriate signature, HandlerFunc(f) is a
@@ -91,71 +88,7 @@ func HandleFailed(w ResponseWriter, r *Msg) {
 	w.WriteMsg(m)
 }
 
-// AuthorHandler returns a HandlerFunc that returns the authors
-// of Go DNS for 'authors.bind' or 'authors.server' queries in the
-// CHAOS Class. Note with:
-//
-//	dns.HandleFunc("authors.bind.", dns.HandleAuthors)
-//
-// the handler is registered for all DNS classes, thereby potentially
-// hijacking the authors.bind. zone in the IN class. If you need the
-// authors.bind zone to exist in the IN class, you need to register
-// some other handler, check the class in there and then call HandleAuthors.
-func HandleAuthors(w ResponseWriter, r *Msg) {
-	if len(r.Question) != 1 {
-		HandleFailed(w, r)
-		return
-	}
-	if r.Question[0].Qtype != ClassCHAOS && r.Question[0].Qtype != TypeTXT {
-		HandleFailed(w, r)
-		return
-	}
-	if r.Question[0].Name != "authors.server." && r.Question[0].Name != "authors.bind." {
-		HandleFailed(w, r)
-		return
-	}
-	m := new(Msg)
-	m.SetReply(r)
-	for _, author := range Authors {
-		h := RR_Header{r.Question[0].Name, TypeTXT, ClassCHAOS, 0, 0}
-		m.Answer = append(m.Answer, &TXT{h, []string{author}})
-	}
-	w.WriteMsg(m)
-}
-
-// VersionHandler returns a HandlerFunc that returns the version
-// of Go DNS for 'version.bind' or 'version.server' queries in the
-// CHAOS Class. Note with:
-//
-//	dns.HandleFunc("version.bind.", dns.HandleVersion)
-//
-// the handler is registered for all DNS classes, thereby potentially
-// hijacking the version.bind. zone in the IN class. If you need the
-// version.bind zone to exist in the IN class, you need to register
-// some other handler, check the class in there and then call HandleVersion.
-func HandleVersion(w ResponseWriter, r *Msg) {
-	if len(r.Question) != 1 {
-		HandleFailed(w, r)
-		return
-	}
-	if r.Question[0].Qtype != ClassCHAOS && r.Question[0].Qtype != TypeTXT {
-		HandleFailed(w, r)
-		return
-	}
-	if r.Question[0].Name != "version.server." && r.Question[0].Name != "version.bind." {
-		HandleFailed(w, r)
-		return
-	}
-	m := new(Msg)
-	m.SetReply(r)
-	h := RR_Header{r.Question[0].Name, TypeTXT, ClassCHAOS, 0, 0}
-	m.Answer = append(m.Answer, &TXT{h, []string{Version}})
-	w.WriteMsg(m)
-}
-
-func authorHandler() Handler  { return HandlerFunc(HandleAuthors) }
-func failedHandler() Handler  { return HandlerFunc(HandleFailed) }
-func versionHandler() Handler { return HandlerFunc(HandleVersion) }
+func failedHandler() Handler { return HandlerFunc(HandleFailed) }
 
 // Start a server on addresss and network speficied. Invoke handler
 // for incoming queries.
@@ -174,7 +107,10 @@ func (mux *ServeMux) match(q string, t uint16) Handler {
 	for {
 		l := len(q[off:])
 		for i := 0; i < l; i++ {
-			b[i] = q[off+i] | ('a' - 'A')
+			b[i] = q[off+i]
+			if b[i] >= 'A' && b[i] <= 'Z' {
+				b[i] |= ('a' - 'A')
+			}
 		}
 		if h, ok := mux.z[string(b[:l])]; ok { // 'causes garbage, might want to change the map key
 			if t != TypeDS {
@@ -216,9 +152,9 @@ func (mux *ServeMux) HandleRemove(pattern string) {
 	if pattern == "" {
 		panic("dns: invalid pattern " + pattern)
 	}
-	mux.m.Lock()
+	// don't need a mutex here, because deleting is OK, even if the
+	// entry is note there.
 	delete(mux.z, Fqdn(pattern))
-	mux.m.Unlock()
 }
 
 // ServeDNS dispatches the request to the handler whose
@@ -226,7 +162,7 @@ func (mux *ServeMux) HandleRemove(pattern string) {
 // is used the correct thing for DS queries is done: a possible parent
 // is sought.
 // If no handler is found a standard SERVFAIL message is returned
-// If the request message does not have a single question in the
+// If the request message does not have exactly one question in the
 // question section a SERVFAIL is returned.
 func (mux *ServeMux) ServeDNS(w ResponseWriter, request *Msg) {
 	var h Handler
@@ -257,13 +193,25 @@ func HandleFunc(pattern string, handler func(ResponseWriter, *Msg)) {
 
 // A Server defines parameters for running an DNS server.
 type Server struct {
-	Addr         string            // address to listen on, ":dns" if empty
-	Net          string            // if "tcp" it will invoke a TCP listener, otherwise an UDP one
-	Handler      Handler           // handler to invoke, dns.DefaultServeMux if nil
-	UDPSize      int               // default buffer size to use to read incoming UDP messages
-	ReadTimeout  time.Duration     // the net.Conn.SetReadTimeout value for new connections
-	WriteTimeout time.Duration     // the net.Conn.SetWriteTimeout value for new connections
-	TsigSecret   map[string]string // secret(s) for Tsig map[<zonename>]<base64 secret>
+	// Address to listen on, ":dns" if empty.
+	Addr string
+	// if "tcp" it will invoke a TCP listener, otherwise an UDP one.
+	Net string
+	// Handler to invoke, dns.DefaultServeMux if nil.
+	Handler Handler
+	// Default buffer size to use to read incoming UDP messages. If not set
+	// it defaults to MinMsgSize (512 B).
+	UDPSize int
+	// The net.Conn.SetReadTimeout value for new connections.
+	ReadTimeout time.Duration
+	// The net.Conn.SetWriteTimeout value for new connections.
+	WriteTimeout time.Duration
+	// TCP idle timeout for multiple queries, if nil, defaults to 8 * time.Second (RFC 5966).
+	IdleTimeout func() time.Duration
+	// Secret(s) for Tsig map[<zonename>]<base64 secret>.
+	TsigSecret map[string]string
+	// If true use a pool to recycle buffers for UDP queries, this is now a noop.
+	Pool bool
 }
 
 // ListenAndServe starts a nameserver on the configured address in *Server.
@@ -271,6 +219,9 @@ func (srv *Server) ListenAndServe() error {
 	addr := srv.Addr
 	if addr == "" {
 		addr = ":domain"
+	}
+	if srv.UDPSize == 0 {
+		srv.UDPSize = MinMsgSize
 	}
 	switch srv.Net {
 	case "tcp", "tcp4", "tcp6":
@@ -292,6 +243,10 @@ func (srv *Server) ListenAndServe() error {
 		if e != nil {
 			return e
 		}
+
+		if e := setUDPSocketOptions(l); e != nil {
+			return e
+		}
 		return srv.serveUDP(l)
 	}
 	return &Error{err: "bad network"}
@@ -305,43 +260,20 @@ func (srv *Server) serveTCP(l *net.TCPListener) error {
 	if handler == nil {
 		handler = DefaultServeMux
 	}
-forever:
+	rtimeout := dnsTimeout
+	if srv.ReadTimeout != 0 {
+		rtimeout = srv.ReadTimeout
+	}
 	for {
 		rw, e := l.AcceptTCP()
 		if e != nil {
-			// don't bail out, but wait for a new request
 			continue
 		}
-		if srv.ReadTimeout != 0 {
-			rw.SetReadDeadline(time.Now().Add(srv.ReadTimeout))
-		}
-		if srv.WriteTimeout != 0 {
-			rw.SetWriteDeadline(time.Now().Add(srv.WriteTimeout))
-		}
-		l := make([]byte, 2)
-		n, err := rw.Read(l)
-		if err != nil || n != 2 {
+		m, e := srv.readTCP(rw, rtimeout)
+		if e != nil {
 			continue
 		}
-		length, _ := unpackUint16(l, 0)
-		if length == 0 {
-			continue
-		}
-		m := make([]byte, int(length))
-		n, err = rw.Read(m[:int(length)])
-		if err != nil || n == 0 {
-			continue
-		}
-		i := n
-		for i < int(length) {
-			j, err := rw.Read(m[i:int(length)])
-			if err != nil {
-				continue forever
-			}
-			i += j
-		}
-		n = i
-		go serve(rw.RemoteAddr(), handler, m, nil, rw, srv.TsigSecret)
+		go srv.serve(rw.RemoteAddr(), handler, m, nil, nil, rw)
 	}
 	panic("dns: not reached")
 }
@@ -354,70 +286,121 @@ func (srv *Server) serveUDP(l *net.UDPConn) error {
 	if handler == nil {
 		handler = DefaultServeMux
 	}
-	if srv.UDPSize == 0 {
-		srv.UDPSize = udpMsgSize
+	rtimeout := dnsTimeout
+	if srv.ReadTimeout != 0 {
+		rtimeout = srv.ReadTimeout
 	}
 	for {
-		if srv.ReadTimeout != 0 {
-			l.SetReadDeadline(time.Now().Add(srv.ReadTimeout))
-		}
-		if srv.WriteTimeout != 0 {
-			l.SetWriteDeadline(time.Now().Add(srv.WriteTimeout))
-		}
-		m := make([]byte, srv.UDPSize)
-		n, a, e := l.ReadFromUDP(m)
-		if e != nil || n == 0 {
-			// don't bail out, but wait for a new request
+		m, s, e := srv.readUDP(l, rtimeout)
+		if e != nil {
+			// TODO(miek): logging?
 			continue
 		}
-		m = m[:n]
-		go serve(a, handler, m, l, nil, srv.TsigSecret)
+		go srv.serve(s.RemoteAddr(), handler, m, l, s, nil)
 	}
 	panic("dns: not reached")
 }
 
 // Serve a new connection.
-func serve(a net.Addr, h Handler, m []byte, u *net.UDPConn, t *net.TCPConn, tsigSecret map[string]string) {
-	// for block to make it easy to break out to close the tcp connection
-	for {
-		// Request has been read in serveUDP or serveTCP
-		w := new(response)
-		w.tsigSecret = tsigSecret
-		w.udp = u
-		w.tcp = t
-		w.remoteAddr = a
-		req := new(Msg)
-		if req.Unpack(m) != nil {
-			// Send a format error back
-			x := new(Msg)
-			x.SetRcodeFormatError(req)
-			w.WriteMsg(x)
-			break
-		}
-
-		w.tsigStatus = nil
-		if w.tsigSecret != nil {
-			if t := req.IsTsig(); t != nil {
-				secret := t.Hdr.Name
-				if _, ok := tsigSecret[secret]; !ok {
-					w.tsigStatus = ErrKeyAlg
-				}
-				w.tsigStatus = TsigVerify(m, tsigSecret[secret], "", false)
-				w.tsigTimersOnly = false
-				w.tsigRequestMAC = req.Extra[len(req.Extra)-1].(*TSIG).MAC
-			}
-		}
-		h.ServeDNS(w, req) // this does the writing back to the client
-		if w.hijacked {
-			// client takes care of the connection, i.e. calls Close()
-			break
-		}
-		if t != nil {
-			w.Close()
-		}
-		break
+func (srv *Server) serve(a net.Addr, h Handler, m []byte, u *net.UDPConn, s *sessionUDP, t *net.TCPConn) {
+	w := &response{tsigSecret: srv.TsigSecret, udp: u, tcp: t, remoteAddr: a, udpSession: s}
+	q := 0
+Redo:
+	req := new(Msg)
+	err := req.Unpack(m)
+	if err != nil { // Send a FormatError back
+		x := new(Msg)
+		x.SetRcodeFormatError(req)
+		w.WriteMsg(x)
+		goto Exit
 	}
+
+	w.tsigStatus = nil
+	if w.tsigSecret != nil {
+		if t := req.IsTsig(); t != nil {
+			secret := t.Hdr.Name
+			if _, ok := w.tsigSecret[secret]; !ok {
+				w.tsigStatus = ErrKeyAlg
+			}
+			w.tsigStatus = TsigVerify(m, w.tsigSecret[secret], "", false)
+			w.tsigTimersOnly = false
+			w.tsigRequestMAC = req.Extra[len(req.Extra)-1].(*TSIG).MAC
+		}
+	}
+	h.ServeDNS(w, req) // Writes back to the client
+
+Exit:
+	if w.hijacked {
+		return // client calls Close()
+	}
+	if u != nil { // UDP, "close" and return
+		w.Close()
+		return
+	}
+	idleTimeout := tcpIdleTimeout
+	if srv.IdleTimeout != nil {
+		idleTimeout = srv.IdleTimeout()
+	}
+	m, e := srv.readTCP(w.tcp, idleTimeout)
+	if e == nil {
+		q++
+		// TODO(miek): make this number configurable?
+		if q > 128 { // close socket after this many queries
+			w.Close()
+			return
+		}
+		goto Redo
+	}
+	w.Close()
 	return
+}
+
+func (srv *Server) readTCP(conn *net.TCPConn, timeout time.Duration) ([]byte, error) {
+	conn.SetReadDeadline(time.Now().Add(timeout))
+	l := make([]byte, 2)
+	n, err := conn.Read(l)
+	if err != nil || n != 2 {
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrShortRead
+	}
+	length, _ := unpackUint16(l, 0)
+	if length == 0 {
+		return nil, ErrShortRead
+	}
+	m := make([]byte, int(length))
+	n, err = conn.Read(m[:int(length)])
+	if err != nil || n == 0 {
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrShortRead
+	}
+	i := n
+	for i < int(length) {
+		j, err := conn.Read(m[i:int(length)])
+		if err != nil {
+			return nil, err
+		}
+		i += j
+	}
+	n = i
+	m = m[:n]
+	return m, nil
+}
+
+func (srv *Server) readUDP(conn *net.UDPConn, timeout time.Duration) ([]byte, *sessionUDP, error) {
+	m := make([]byte, srv.UDPSize)
+	n, s, e := readFromSessionUDP(conn, m)
+	if e != nil || n == 0 {
+		if e != nil {
+			return nil, nil, e
+		}
+		return nil, nil, ErrShortRead
+	}
+	m = m[:n]
+	return m, s, nil
 }
 
 // WriteMsg implements the ResponseWriter.WriteMsg method.
@@ -445,30 +428,22 @@ func (w *response) WriteMsg(m *Msg) (err error) {
 func (w *response) Write(m []byte) (int, error) {
 	switch {
 	case w.udp != nil:
-		n, err := w.udp.WriteTo(m, w.remoteAddr)
+		n, err := writeToSessionUDP(w.udp, m, w.udpSession)
 		return n, err
 	case w.tcp != nil:
 		lm := len(m)
-		if len(m) > MaxMsgSize {
+		if lm < 2 {
+			return 0, io.ErrShortBuffer
+		}
+		if lm > MaxMsgSize {
 			return 0, &Error{err: "message too large"}
 		}
-		l := make([]byte, 2)
+		l := make([]byte, 2, 2+lm)
 		l[0], l[1] = packUint16(uint16(lm))
 		m = append(l, m...)
-		n, err := w.tcp.Write(m)
-		if err != nil {
-			return n, err
-		}
-		i := n
-		if i < lm {
-			j, err := w.tcp.Write(m[i:lm])
-			if err != nil {
-				return i, err
-			}
-			i += j
-		}
-		n = i
-		return i, nil
+
+		n, err := io.Copy(w.tcp, bytes.NewReader(m))
+		return int(n), err
 	}
 	panic("not reached")
 }
@@ -487,16 +462,11 @@ func (w *response) Hijack() { w.hijacked = true }
 
 // Close implements the ResponseWriter.Close method
 func (w *response) Close() error {
-	if w.udp != nil {
-		e := w.udp.Close()
-		w.udp = nil
-		return e
-	}
+	// Can't close the udp conn, as that is actually the listener.
 	if w.tcp != nil {
 		e := w.tcp.Close()
 		w.tcp = nil
 		return e
 	}
-	// no-op
 	return nil
 }

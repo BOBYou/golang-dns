@@ -10,10 +10,12 @@ package dns
 // www.miek.nl. returns []string{"www", "miek", "nl"}
 // The root label (.) returns nil.
 func SplitDomainName(s string) (labels []string) {
+	if len(s) == 0 {
+		return nil
+	}
 	fqdnEnd := 0 // offset of the final '.' or the length of the name
 	idx := Split(s)
 	begin := 0
-
 	if s[len(s)-1] == '.' {
 		fqdnEnd = len(s) - 1
 	} else {
@@ -108,7 +110,7 @@ func Split(s string) []int {
 	if s == "." {
 		return nil
 	}
-	idx := []int{0}
+	idx := make([]int, 1, 3)
 	off := 0
 	end := false
 
@@ -159,18 +161,4 @@ func PrevLabel(s string, n int) (i int, start bool) {
 		return 0, true
 	}
 	return lab[len(lab)-n], false
-}
-
-func LenLabels(s string) int {
-	println("LenLabels is to be removed in future versions, for the better named CountLabel")
-	return CountLabel(s)
-}
-func SplitLabels(s string) []string {
-	println("SplitLabels is to be removed in future versions, for the better named SplitDomainName")
-	return SplitDomainName(s)
-}
-
-func CompareLabels(s1, s2 string) (n int) {
-	println("CompareLabels is to be removed in future versions, for better named CompareDomainName")
-	return CompareDomainName(s1, s2)
 }

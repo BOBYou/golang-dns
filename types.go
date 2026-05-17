@@ -15,8 +15,9 @@ import (
 )
 
 type (
-	Type  uint16
-	Class uint16
+	Type  uint16 // Type is a DNS type.
+	Class uint16 // Class is a DNS class.
+	Name  string // Name is a DNS domain name.
 )
 
 // Packet formats
@@ -46,11 +47,17 @@ const (
 	TypeX25        uint16 = 19
 	TypeISDN       uint16 = 20
 	TypeRT         uint16 = 21
+	TypeNSAP       uint16 = 22
+	TypeNSAPPTR    uint16 = 23
 	TypeSIG        uint16 = 24
 	TypeKEY        uint16 = 25
+	TypePX         uint16 = 26
+	TypeGPOS       uint16 = 27
 	TypeAAAA       uint16 = 28
 	TypeLOC        uint16 = 29
 	TypeNXT        uint16 = 30
+	TypeEID        uint16 = 31
+	TypeNIMLOC     uint16 = 32
 	TypeSRV        uint16 = 33
 	TypeATMA       uint16 = 34
 	TypeNAPTR      uint16 = 35
@@ -94,10 +101,11 @@ const (
 	TypeMAILA uint16 = 254
 	TypeANY   uint16 = 255
 
-	TypeURI uint16 = 256
-	TypeCAA uint16 = 257
-	TypeTA  uint16 = 32768
-	TypeDLV uint16 = 32769
+	TypeURI      uint16 = 256
+	TypeCAA      uint16 = 257
+	TypeTA       uint16 = 32768
+	TypeDLV      uint16 = 32769
+	TypeReserved uint16 = 65535
 
 	// valid Question.Qclass
 	ClassINET   = 1
@@ -167,11 +175,7 @@ type Question struct {
 
 func (q *Question) String() (s string) {
 	// prefix with ; (as in dig)
-	if len(q.Name) == 0 {
-		s = ";.\t" // root label
-	} else {
-		s = ";" + q.Name + "\t"
-	}
+	s = ";" + sprintName(q.Name) + "\t"
 	s += Class(q.Qclass).String() + "\t"
 	s += " " + Type(q.Qtype).String()
 	return s
@@ -198,7 +202,7 @@ type CNAME struct {
 }
 
 func (rr *CNAME) Header() *RR_Header { return &rr.Hdr }
-func (rr *CNAME) copy() RR           { return &CNAME{*rr.Hdr.copyHeader(), rr.Target} }
+func (rr *CNAME) copy() RR           { return &CNAME{*rr.Hdr.copyHeader(), sprintName(rr.Target)} }
 func (rr *CNAME) String() string     { return rr.Hdr.String() + rr.Target }
 func (rr *CNAME) len() int           { return rr.Hdr.len() + len(rr.Target) + 1 }
 
@@ -219,7 +223,7 @@ type MB struct {
 }
 
 func (rr *MB) Header() *RR_Header { return &rr.Hdr }
-func (rr *MB) copy() RR           { return &MB{*rr.Hdr.copyHeader(), rr.Mb} }
+func (rr *MB) copy() RR           { return &MB{*rr.Hdr.copyHeader(), sprintName(rr.Mb)} }
 
 func (rr *MB) String() string { return rr.Hdr.String() + rr.Mb }
 func (rr *MB) len() int       { return rr.Hdr.len() + len(rr.Mb) + 1 }
@@ -231,15 +235,8 @@ type MG struct {
 
 func (rr *MG) Header() *RR_Header { return &rr.Hdr }
 func (rr *MG) copy() RR           { return &MG{*rr.Hdr.copyHeader(), rr.Mg} }
-
-func (rr *MG) String() string {
-	return rr.Hdr.String() + rr.Mg
-}
-
-func (rr *MG) len() int {
-	l := len(rr.Mg) + 1
-	return rr.Hdr.len() + l
-}
+func (rr *MG) len() int           { l := len(rr.Mg) + 1; return rr.Hdr.len() + l }
+func (rr *MG) String() string     { return rr.Hdr.String() + sprintName(rr.Mg) }
 
 type MINFO struct {
 	Hdr   RR_Header
@@ -251,7 +248,7 @@ func (rr *MINFO) Header() *RR_Header { return &rr.Hdr }
 func (rr *MINFO) copy() RR           { return &MINFO{*rr.Hdr.copyHeader(), rr.Rmail, rr.Email} }
 
 func (rr *MINFO) String() string {
-	return rr.Hdr.String() + rr.Rmail + " " + rr.Email
+	return rr.Hdr.String() + sprintName(rr.Rmail) + " " + sprintName(rr.Email)
 }
 
 func (rr *MINFO) len() int {
@@ -267,14 +264,10 @@ type MR struct {
 
 func (rr *MR) Header() *RR_Header { return &rr.Hdr }
 func (rr *MR) copy() RR           { return &MR{*rr.Hdr.copyHeader(), rr.Mr} }
+func (rr *MR) len() int           { l := len(rr.Mr) + 1; return rr.Hdr.len() + l }
 
 func (rr *MR) String() string {
-	return rr.Hdr.String() + rr.Mr
-}
-
-func (rr *MR) len() int {
-	l := len(rr.Mr) + 1
-	return rr.Hdr.len() + l
+	return rr.Hdr.String() + sprintName(rr.Mr)
 }
 
 type MF struct {
@@ -284,13 +277,10 @@ type MF struct {
 
 func (rr *MF) Header() *RR_Header { return &rr.Hdr }
 func (rr *MF) copy() RR           { return &MF{*rr.Hdr.copyHeader(), rr.Mf} }
+func (rr *MF) len() int           { return rr.Hdr.len() + len(rr.Mf) + 1 }
 
 func (rr *MF) String() string {
-	return rr.Hdr.String() + " " + rr.Mf
-}
-
-func (rr *MF) len() int {
-	return rr.Hdr.len() + len(rr.Mf) + 1
+	return rr.Hdr.String() + " " + sprintName(rr.Mf)
 }
 
 type MD struct {
@@ -300,13 +290,10 @@ type MD struct {
 
 func (rr *MD) Header() *RR_Header { return &rr.Hdr }
 func (rr *MD) copy() RR           { return &MD{*rr.Hdr.copyHeader(), rr.Md} }
+func (rr *MD) len() int           { return rr.Hdr.len() + len(rr.Md) + 1 }
 
 func (rr *MD) String() string {
-	return rr.Hdr.String() + " " + rr.Md
-}
-
-func (rr *MD) len() int {
-	return rr.Hdr.len() + len(rr.Md) + 1
+	return rr.Hdr.String() + " " + sprintName(rr.Md)
 }
 
 type MX struct {
@@ -317,14 +304,10 @@ type MX struct {
 
 func (rr *MX) Header() *RR_Header { return &rr.Hdr }
 func (rr *MX) copy() RR           { return &MX{*rr.Hdr.copyHeader(), rr.Preference, rr.Mx} }
+func (rr *MX) len() int           { l := len(rr.Mx) + 1; return rr.Hdr.len() + l + 2 }
 
 func (rr *MX) String() string {
-	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) + " " + rr.Mx
-}
-
-func (rr *MX) len() int {
-	l := len(rr.Mx) + 1
-	return rr.Hdr.len() + l + 2
+	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) + " " + sprintName(rr.Mx)
 }
 
 type AFSDB struct {
@@ -335,14 +318,10 @@ type AFSDB struct {
 
 func (rr *AFSDB) Header() *RR_Header { return &rr.Hdr }
 func (rr *AFSDB) copy() RR           { return &AFSDB{*rr.Hdr.copyHeader(), rr.Subtype, rr.Hostname} }
+func (rr *AFSDB) len() int           { l := len(rr.Hostname) + 1; return rr.Hdr.len() + l + 2 }
 
 func (rr *AFSDB) String() string {
-	return rr.Hdr.String() + strconv.Itoa(int(rr.Subtype)) + " " + rr.Hostname
-}
-
-func (rr *AFSDB) len() int {
-	l := len(rr.Hostname) + 1
-	return rr.Hdr.len() + l + 2
+	return rr.Hdr.String() + strconv.Itoa(int(rr.Subtype)) + " " + sprintName(rr.Hostname)
 }
 
 type X25 struct {
@@ -352,13 +331,10 @@ type X25 struct {
 
 func (rr *X25) Header() *RR_Header { return &rr.Hdr }
 func (rr *X25) copy() RR           { return &X25{*rr.Hdr.copyHeader(), rr.PSDNAddress} }
+func (rr *X25) len() int           { return rr.Hdr.len() + len(rr.PSDNAddress) + 1 }
 
 func (rr *X25) String() string {
 	return rr.Hdr.String() + rr.PSDNAddress
-}
-
-func (rr *X25) len() int {
-	return rr.Hdr.len() + len(rr.PSDNAddress)
 }
 
 type RT struct {
@@ -369,14 +345,10 @@ type RT struct {
 
 func (rr *RT) Header() *RR_Header { return &rr.Hdr }
 func (rr *RT) copy() RR           { return &RT{*rr.Hdr.copyHeader(), rr.Preference, rr.Host} }
+func (rr *RT) len() int           { l := len(rr.Host) + 1; return rr.Hdr.len() + l + 2 }
 
 func (rr *RT) String() string {
-	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) + " " + rr.Host
-}
-
-func (rr *RT) len() int {
-	l := len(rr.Host) + 1
-	return rr.Hdr.len() + l + 2
+	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) + " " + sprintName(rr.Host)
 }
 
 type NS struct {
@@ -385,15 +357,11 @@ type NS struct {
 }
 
 func (rr *NS) Header() *RR_Header { return &rr.Hdr }
+func (rr *NS) len() int           { l := len(rr.Ns) + 1; return rr.Hdr.len() + l }
 func (rr *NS) copy() RR           { return &NS{*rr.Hdr.copyHeader(), rr.Ns} }
 
 func (rr *NS) String() string {
-	return rr.Hdr.String() + rr.Ns
-}
-
-func (rr *NS) len() int {
-	l := len(rr.Ns) + 1
-	return rr.Hdr.len() + l
+	return rr.Hdr.String() + sprintName(rr.Ns)
 }
 
 type PTR struct {
@@ -403,14 +371,10 @@ type PTR struct {
 
 func (rr *PTR) Header() *RR_Header { return &rr.Hdr }
 func (rr *PTR) copy() RR           { return &PTR{*rr.Hdr.copyHeader(), rr.Ptr} }
+func (rr *PTR) len() int           { l := len(rr.Ptr) + 1; return rr.Hdr.len() + l }
 
 func (rr *PTR) String() string {
-	return rr.Hdr.String() + rr.Ptr
-}
-
-func (rr *PTR) len() int {
-	l := len(rr.Ptr) + 1
-	return rr.Hdr.len() + l
+	return rr.Hdr.String() + sprintName(rr.Ptr)
 }
 
 type RP struct {
@@ -421,13 +385,10 @@ type RP struct {
 
 func (rr *RP) Header() *RR_Header { return &rr.Hdr }
 func (rr *RP) copy() RR           { return &RP{*rr.Hdr.copyHeader(), rr.Mbox, rr.Txt} }
+func (rr *RP) len() int           { return rr.Hdr.len() + len(rr.Mbox) + 1 + len(rr.Txt) + 1 }
 
 func (rr *RP) String() string {
-	return rr.Hdr.String() + rr.Mbox + " " + rr.Txt
-}
-
-func (rr *RP) len() int {
-	return rr.Hdr.len() + len(rr.Mbox) + 1 + len(rr.Txt) + 1
+	return rr.Hdr.String() + rr.Mbox + " " + sprintTxt([]string{rr.Txt})
 }
 
 type SOA struct {
@@ -447,7 +408,7 @@ func (rr *SOA) copy() RR {
 }
 
 func (rr *SOA) String() string {
-	return rr.Hdr.String() + rr.Ns + " " + rr.Mbox +
+	return rr.Hdr.String() + sprintName(rr.Ns) + " " + sprintName(rr.Mbox) +
 		" " + strconv.FormatInt(int64(rr.Serial), 10) +
 		" " + strconv.FormatInt(int64(rr.Refresh), 10) +
 		" " + strconv.FormatInt(int64(rr.Retry), 10) +
@@ -467,18 +428,110 @@ type TXT struct {
 }
 
 func (rr *TXT) Header() *RR_Header { return &rr.Hdr }
-func (rr *TXT) copy() RR           { return &TXT{*rr.Hdr.copyHeader(), rr.Txt} } // this doesn't really copy Txt does it? TODO(mg)
+func (rr *TXT) copy() RR {
+	cp := make([]string, len(rr.Txt), cap(rr.Txt))
+	copy(cp, rr.Txt)
+	return &TXT{*rr.Hdr.copyHeader(), cp}
+}
 
-func (rr *TXT) String() string {
-	s := rr.Hdr.String()
-	for i, s1 := range rr.Txt {
-		if i > 0 {
-			s += " " + strconv.QuoteToASCII(s1)
+func (rr *TXT) String() string { return rr.Hdr.String() + sprintTxt(rr.Txt) }
+
+func sprintName(s string) string {
+	src := []byte(s)
+	dst := make([]byte, 0, len(src))
+	for i := 0; i < len(src); {
+		if i+1 < len(src) && src[i] == '\\' && src[i+1] == '.' {
+			dst = append(dst, src[i:i+2]...)
+			i += 2
 		} else {
-			s += strconv.QuoteToASCII(s1)
+			b, n := nextByte(src, i)
+			if n == 0 {
+				i++ // dangling back slash
+			} else if b == '.' {
+				dst = append(dst, b)
+			} else {
+				dst = appendDomainNameByte(dst, b)
+			}
+			i += n
 		}
 	}
-	return s
+	return string(dst)
+}
+
+func sprintTxt(txt []string) string {
+	var out []byte
+	for i, s := range txt {
+		if i > 0 {
+			out = append(out, ` "`...)
+		} else {
+			out = append(out, '"')
+		}
+		bs := []byte(s)
+		for j := 0; j < len(bs); {
+			b, n := nextByte(bs, j)
+			if n == 0 {
+				break
+			}
+			out = appendTXTStringByte(out, b)
+			j += n
+		}
+		out = append(out, '"')
+	}
+	return string(out)
+}
+
+func appendDomainNameByte(s []byte, b byte) []byte {
+	if b == '.' || b == '(' || b == ')' || b == ';' || b == ' ' || b == '\'' || b == '@' {
+		return append(s, '\\', b)
+	}
+	return appendTXTStringByte(s, b)
+}
+
+func appendTXTStringByte(s []byte, b byte) []byte {
+	if b == '"' {
+		return append(s, `\"`...)
+	} else if b == '\\' {
+		return append(s, `\\`...)
+	} else if b == '\t' {
+		return append(s, `\t`...)
+	} else if b == '\r' {
+		return append(s, `\r`...)
+	} else if b == '\n' {
+		return append(s, `\n`...)
+	} else if b < ' ' || b > '~' {
+		return append(s, fmt.Sprintf("\\%03d", b)...)
+	}
+	return append(s, b)
+}
+
+func nextByte(b []byte, offset int) (byte, int) {
+	if offset >= len(b) {
+		return 0, 0
+	}
+	if b[offset] != '\\' {
+		// not an escape sequence
+		return b[offset], 1
+	}
+	switch len(b) - offset {
+	case 1: // dangling escape
+		return 0, 0
+	case 2, 3: // too short to be \ddd
+	default: // maybe \ddd
+		if isDigit(b[offset+1]) && isDigit(b[offset+2]) && isDigit(b[offset+3]) {
+			return dddToByte(b[offset+1:]), 4
+		}
+	}
+	// not \ddd, maybe a control char
+	switch b[offset+1] {
+	case 't':
+		return '\t', 2
+	case 'r':
+		return '\r', 2
+	case 'n':
+		return '\n', 2
+	default:
+		return b[offset+1], 2
+	}
 }
 
 func (rr *TXT) len() int {
@@ -495,24 +548,18 @@ type SPF struct {
 }
 
 func (rr *SPF) Header() *RR_Header { return &rr.Hdr }
-func (rr *SPF) copy() RR           { return &SPF{*rr.Hdr.copyHeader(), rr.Txt} }
-
-func (rr *SPF) String() string {
-	s := rr.Hdr.String()
-	for i, s1 := range rr.Txt {
-		if i > 0 {
-			s += " " + strconv.QuoteToASCII(s1)
-		} else {
-			s += strconv.QuoteToASCII(s1)
-		}
-	}
-	return s
+func (rr *SPF) copy() RR {
+	cp := make([]string, len(rr.Txt), cap(rr.Txt))
+	copy(cp, rr.Txt)
+	return &SPF{*rr.Hdr.copyHeader(), cp}
 }
+
+func (rr *SPF) String() string { return rr.Hdr.String() + sprintTxt(rr.Txt) }
 
 func (rr *SPF) len() int {
 	l := rr.Hdr.len()
 	for _, t := range rr.Txt {
-		l += len(t)
+		l += len(t) + 1
 	}
 	return l
 }
@@ -526,6 +573,7 @@ type SRV struct {
 }
 
 func (rr *SRV) Header() *RR_Header { return &rr.Hdr }
+func (rr *SRV) len() int           { l := len(rr.Target) + 1; return rr.Hdr.len() + l + 6 }
 func (rr *SRV) copy() RR {
 	return &SRV{*rr.Hdr.copyHeader(), rr.Priority, rr.Weight, rr.Port, rr.Target}
 }
@@ -534,12 +582,7 @@ func (rr *SRV) String() string {
 	return rr.Hdr.String() +
 		strconv.Itoa(int(rr.Priority)) + " " +
 		strconv.Itoa(int(rr.Weight)) + " " +
-		strconv.Itoa(int(rr.Port)) + " " + rr.Target
-}
-
-func (rr *SRV) len() int {
-	l := len(rr.Target) + 1
-	return rr.Hdr.len() + l + 6
+		strconv.Itoa(int(rr.Port)) + " " + sprintName(rr.Target)
 }
 
 type NAPTR struct {
@@ -568,8 +611,8 @@ func (rr *NAPTR) String() string {
 }
 
 func (rr *NAPTR) len() int {
-	return rr.Hdr.len() + 4 + len(rr.Flags) + len(rr.Service) +
-		len(rr.Regexp) + len(rr.Replacement) + 1
+	return rr.Hdr.len() + 4 + len(rr.Flags) + 1 + len(rr.Service) + 1 +
+		len(rr.Regexp) + 1 + len(rr.Replacement) + 1
 }
 
 // See RFC 4398.
@@ -606,14 +649,10 @@ type DNAME struct {
 
 func (rr *DNAME) Header() *RR_Header { return &rr.Hdr }
 func (rr *DNAME) copy() RR           { return &DNAME{*rr.Hdr.copyHeader(), rr.Target} }
+func (rr *DNAME) len() int           { l := len(rr.Target) + 1; return rr.Hdr.len() + l }
 
 func (rr *DNAME) String() string {
-	return rr.Hdr.String() + rr.Target
-}
-
-func (rr *DNAME) len() int {
-	l := len(rr.Target) + 1
-	return rr.Hdr.len() + l
+	return rr.Hdr.String() + sprintName(rr.Target)
 }
 
 type A struct {
@@ -622,7 +661,7 @@ type A struct {
 }
 
 func (rr *A) Header() *RR_Header { return &rr.Hdr }
-func (rr *A) copy() RR           { return &A{*rr.Hdr.copyHeader(), rr.A} }
+func (rr *A) copy() RR           { return &A{*rr.Hdr.copyHeader(), copyIP(rr.A)} }
 func (rr *A) len() int           { return rr.Hdr.len() + net.IPv4len }
 
 func (rr *A) String() string {
@@ -638,7 +677,7 @@ type AAAA struct {
 }
 
 func (rr *AAAA) Header() *RR_Header { return &rr.Hdr }
-func (rr *AAAA) copy() RR           { return &AAAA{*rr.Hdr.copyHeader(), rr.AAAA} }
+func (rr *AAAA) copy() RR           { return &AAAA{*rr.Hdr.copyHeader(), copyIP(rr.AAAA)} }
 func (rr *AAAA) len() int           { return rr.Hdr.len() + net.IPv6len }
 
 func (rr *AAAA) String() string {
@@ -646,6 +685,36 @@ func (rr *AAAA) String() string {
 		return rr.Hdr.String()
 	}
 	return rr.Hdr.String() + rr.AAAA.String()
+}
+
+type PX struct {
+	Hdr        RR_Header
+	Preference uint16
+	Map822     string `dns:"domain-name"`
+	Mapx400    string `dns:"domain-name"`
+}
+
+func (rr *PX) Header() *RR_Header { return &rr.Hdr }
+func (rr *PX) copy() RR           { return &PX{*rr.Hdr.copyHeader(), rr.Preference, rr.Map822, rr.Mapx400} }
+func (rr *PX) String() string {
+	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) + " " + sprintName(rr.Map822) + " " + sprintName(rr.Mapx400)
+}
+func (rr *PX) len() int { return rr.Hdr.len() + 2 + len(rr.Map822) + 1 + len(rr.Mapx400) + 1 }
+
+type GPOS struct {
+	Hdr       RR_Header
+	Longitude string
+	Latitude  string
+	Altitude  string
+}
+
+func (rr *GPOS) Header() *RR_Header { return &rr.Hdr }
+func (rr *GPOS) copy() RR           { return &GPOS{*rr.Hdr.copyHeader(), rr.Longitude, rr.Latitude, rr.Altitude} }
+func (rr *GPOS) len() int {
+	return rr.Hdr.len() + len(rr.Longitude) + len(rr.Latitude) + len(rr.Altitude) + 3
+}
+func (rr *GPOS) String() string {
+	return rr.Hdr.String() + rr.Longitude + " " + rr.Latitude + " " + rr.Altitude
 }
 
 type LOC struct {
@@ -660,6 +729,7 @@ type LOC struct {
 }
 
 func (rr *LOC) Header() *RR_Header { return &rr.Hdr }
+func (rr *LOC) len() int           { return rr.Hdr.len() + 4 + 12 }
 func (rr *LOC) copy() RR {
 	return &LOC{*rr.Hdr.copyHeader(), rr.Version, rr.Size, rr.HorizPre, rr.VertPre, rr.Latitude, rr.Longitude, rr.Altitude}
 }
@@ -709,10 +779,6 @@ func (rr *LOC) String() string {
 	return s
 }
 
-func (rr *LOC) len() int {
-	return rr.Hdr.len() + 4 + 12
-}
-
 type RRSIG struct {
 	Hdr         RR_Header
 	TypeCovered uint16
@@ -740,7 +806,7 @@ func (rr *RRSIG) String() string {
 		" " + TimeToString(rr.Expiration) +
 		" " + TimeToString(rr.Inception) +
 		" " + strconv.Itoa(int(rr.KeyTag)) +
-		" " + rr.SignerName +
+		" " + sprintName(rr.SignerName) +
 		" " + rr.Signature
 	return s
 }
@@ -757,10 +823,14 @@ type NSEC struct {
 }
 
 func (rr *NSEC) Header() *RR_Header { return &rr.Hdr }
-func (rr *NSEC) copy() RR           { return &NSEC{*rr.Hdr.copyHeader(), rr.NextDomain, rr.TypeBitMap} }
+func (rr *NSEC) copy() RR {
+	cp := make([]uint16, len(rr.TypeBitMap), cap(rr.TypeBitMap))
+	copy(cp, rr.TypeBitMap)
+	return &NSEC{*rr.Hdr.copyHeader(), rr.NextDomain, cp}
+}
 
 func (rr *NSEC) String() string {
-	s := rr.Hdr.String() + rr.NextDomain
+	s := rr.Hdr.String() + sprintName(rr.NextDomain)
 	for i := 0; i < len(rr.TypeBitMap); i++ {
 		s += " " + Type(rr.TypeBitMap[i]).String()
 	}
@@ -789,6 +859,7 @@ type DS struct {
 }
 
 func (rr *DS) Header() *RR_Header { return &rr.Hdr }
+func (rr *DS) len() int           { return rr.Hdr.len() + 4 + len(rr.Digest)/2 }
 func (rr *DS) copy() RR {
 	return &DS{*rr.Hdr.copyHeader(), rr.KeyTag, rr.Algorithm, rr.DigestType, rr.Digest}
 }
@@ -800,10 +871,6 @@ func (rr *DS) String() string {
 		" " + strings.ToUpper(rr.Digest)
 }
 
-func (rr *DS) len() int {
-	return rr.Hdr.len() + 4 + len(rr.Digest)/2
-}
-
 type CDS struct {
 	Hdr        RR_Header
 	KeyTag     uint16
@@ -813,6 +880,7 @@ type CDS struct {
 }
 
 func (rr *CDS) Header() *RR_Header { return &rr.Hdr }
+func (rr *CDS) len() int           { return rr.Hdr.len() + 4 + len(rr.Digest)/2 }
 func (rr *CDS) copy() RR {
 	return &CDS{*rr.Hdr.copyHeader(), rr.KeyTag, rr.Algorithm, rr.DigestType, rr.Digest}
 }
@@ -824,10 +892,6 @@ func (rr *CDS) String() string {
 		" " + strings.ToUpper(rr.Digest)
 }
 
-func (rr *CDS) len() int {
-	return rr.Hdr.len() + 4 + len(rr.Digest)/2
-}
-
 type DLV struct {
 	Hdr        RR_Header
 	KeyTag     uint16
@@ -837,6 +901,7 @@ type DLV struct {
 }
 
 func (rr *DLV) Header() *RR_Header { return &rr.Hdr }
+func (rr *DLV) len() int           { return rr.Hdr.len() + 4 + len(rr.Digest)/2 }
 func (rr *DLV) copy() RR {
 	return &DLV{*rr.Hdr.copyHeader(), rr.KeyTag, rr.Algorithm, rr.DigestType, rr.Digest}
 }
@@ -848,10 +913,6 @@ func (rr *DLV) String() string {
 		" " + strings.ToUpper(rr.Digest)
 }
 
-func (rr *DLV) len() int {
-	return rr.Hdr.len() + 4 + len(rr.Digest)/2
-}
-
 type KX struct {
 	Hdr        RR_Header
 	Preference uint16
@@ -859,15 +920,12 @@ type KX struct {
 }
 
 func (rr *KX) Header() *RR_Header { return &rr.Hdr }
+func (rr *KX) len() int           { return rr.Hdr.len() + 2 + len(rr.Exchanger) + 1 }
 func (rr *KX) copy() RR           { return &KX{*rr.Hdr.copyHeader(), rr.Preference, rr.Exchanger} }
 
 func (rr *KX) String() string {
 	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) +
-		" " + rr.Exchanger
-}
-
-func (rr *KX) len() int {
-	return rr.Hdr.len() + 2 + len(rr.Exchanger)
+		" " + sprintName(rr.Exchanger)
 }
 
 type TA struct {
@@ -879,6 +937,7 @@ type TA struct {
 }
 
 func (rr *TA) Header() *RR_Header { return &rr.Hdr }
+func (rr *TA) len() int           { return rr.Hdr.len() + 4 + len(rr.Digest)/2 }
 func (rr *TA) copy() RR {
 	return &TA{*rr.Hdr.copyHeader(), rr.KeyTag, rr.Algorithm, rr.DigestType, rr.Digest}
 }
@@ -890,10 +949,6 @@ func (rr *TA) String() string {
 		" " + strings.ToUpper(rr.Digest)
 }
 
-func (rr *TA) len() int {
-	return rr.Hdr.len() + 4 + len(rr.Digest)/2
-}
-
 type TALINK struct {
 	Hdr          RR_Header
 	PreviousName string `dns:"domain-name"`
@@ -902,14 +957,11 @@ type TALINK struct {
 
 func (rr *TALINK) Header() *RR_Header { return &rr.Hdr }
 func (rr *TALINK) copy() RR           { return &TALINK{*rr.Hdr.copyHeader(), rr.PreviousName, rr.NextName} }
+func (rr *TALINK) len() int           { return rr.Hdr.len() + len(rr.PreviousName) + len(rr.NextName) + 2 }
 
 func (rr *TALINK) String() string {
 	return rr.Hdr.String() +
-		" " + rr.PreviousName + " " + rr.NextName
-}
-
-func (rr *TALINK) len() int {
-	return rr.Hdr.len() + len(rr.PreviousName) + len(rr.NextName) + 2
+		" " + sprintName(rr.PreviousName) + " " + sprintName(rr.NextName)
 }
 
 type SSHFP struct {
@@ -920,6 +972,7 @@ type SSHFP struct {
 }
 
 func (rr *SSHFP) Header() *RR_Header { return &rr.Hdr }
+func (rr *SSHFP) len() int           { return rr.Hdr.len() + 2 + len(rr.FingerPrint)/2 }
 func (rr *SSHFP) copy() RR {
 	return &SSHFP{*rr.Hdr.copyHeader(), rr.Algorithm, rr.Type, rr.FingerPrint}
 }
@@ -928,10 +981,6 @@ func (rr *SSHFP) String() string {
 	return rr.Hdr.String() + strconv.Itoa(int(rr.Algorithm)) +
 		" " + strconv.Itoa(int(rr.Type)) +
 		" " + strings.ToUpper(rr.FingerPrint)
-}
-
-func (rr *SSHFP) len() int {
-	return rr.Hdr.len() + 2 + len(rr.FingerPrint)/2
 }
 
 type IPSECKEY struct {
@@ -970,6 +1019,9 @@ type DNSKEY struct {
 }
 
 func (rr *DNSKEY) Header() *RR_Header { return &rr.Hdr }
+func (rr *DNSKEY) len() int {
+	return rr.Hdr.len() + 4 + base64.StdEncoding.DecodedLen(len(rr.PublicKey))
+}
 func (rr *DNSKEY) copy() RR {
 	return &DNSKEY{*rr.Hdr.copyHeader(), rr.Flags, rr.Protocol, rr.Algorithm, rr.PublicKey}
 }
@@ -981,11 +1033,6 @@ func (rr *DNSKEY) String() string {
 		" " + rr.PublicKey
 }
 
-func (rr *DNSKEY) len() int {
-	return rr.Hdr.len() + 4 +
-		base64.StdEncoding.DecodedLen(len(rr.PublicKey))
-}
-
 type RKEY struct {
 	Hdr       RR_Header
 	Flags     uint16
@@ -995,6 +1042,7 @@ type RKEY struct {
 }
 
 func (rr *RKEY) Header() *RR_Header { return &rr.Hdr }
+func (rr *RKEY) len() int           { return rr.Hdr.len() + 4 + base64.StdEncoding.DecodedLen(len(rr.PublicKey)) }
 func (rr *RKEY) copy() RR {
 	return &RKEY{*rr.Hdr.copyHeader(), rr.Flags, rr.Protocol, rr.Algorithm, rr.PublicKey}
 }
@@ -1006,10 +1054,26 @@ func (rr *RKEY) String() string {
 		" " + rr.PublicKey
 }
 
-func (rr *RKEY) len() int {
-	return rr.Hdr.len() + 4 +
-		base64.StdEncoding.DecodedLen(len(rr.PublicKey))
+type NSAP struct {
+	Hdr    RR_Header
+	Length uint8
+	Nsap   string
 }
+
+func (rr *NSAP) Header() *RR_Header { return &rr.Hdr }
+func (rr *NSAP) copy() RR           { return &NSAP{*rr.Hdr.copyHeader(), rr.Length, rr.Nsap} }
+func (rr *NSAP) String() string     { return rr.Hdr.String() + strconv.Itoa(int(rr.Length)) + " " + rr.Nsap }
+func (rr *NSAP) len() int           { return rr.Hdr.len() + 1 + len(rr.Nsap) + 1 }
+
+type NSAPPTR struct {
+	Hdr RR_Header
+	Ptr string `dns:"domain-name"`
+}
+
+func (rr *NSAPPTR) Header() *RR_Header { return &rr.Hdr }
+func (rr *NSAPPTR) copy() RR           { return &NSAPPTR{*rr.Hdr.copyHeader(), rr.Ptr} }
+func (rr *NSAPPTR) String() string     { return rr.Hdr.String() + sprintName(rr.Ptr) }
+func (rr *NSAPPTR) len() int           { return rr.Hdr.len() + len(rr.Ptr) }
 
 type NSEC3 struct {
 	Hdr        RR_Header
@@ -1025,7 +1089,9 @@ type NSEC3 struct {
 
 func (rr *NSEC3) Header() *RR_Header { return &rr.Hdr }
 func (rr *NSEC3) copy() RR {
-	return &NSEC3{*rr.Hdr.copyHeader(), rr.Hash, rr.Flags, rr.Iterations, rr.SaltLength, rr.Salt, rr.HashLength, rr.NextDomain, rr.TypeBitMap}
+	cp := make([]uint16, len(rr.TypeBitMap), cap(rr.TypeBitMap))
+	copy(cp, rr.TypeBitMap)
+	return &NSEC3{*rr.Hdr.copyHeader(), rr.Hash, rr.Flags, rr.Iterations, rr.SaltLength, rr.Salt, rr.HashLength, rr.NextDomain, cp}
 }
 
 func (rr *NSEC3) String() string {
@@ -1064,6 +1130,7 @@ type NSEC3PARAM struct {
 }
 
 func (rr *NSEC3PARAM) Header() *RR_Header { return &rr.Hdr }
+func (rr *NSEC3PARAM) len() int           { return rr.Hdr.len() + 2 + 4 + 1 + len(rr.Salt)/2 }
 func (rr *NSEC3PARAM) copy() RR {
 	return &NSEC3PARAM{*rr.Hdr.copyHeader(), rr.Hash, rr.Flags, rr.Iterations, rr.SaltLength, rr.Salt}
 }
@@ -1075,10 +1142,6 @@ func (rr *NSEC3PARAM) String() string {
 		" " + strconv.Itoa(int(rr.Iterations)) +
 		" " + saltToString(rr.Salt)
 	return s
-}
-
-func (rr *NSEC3PARAM) len() int {
-	return rr.Hdr.len() + 2 + 4 + 1 + len(rr.Salt)/2
 }
 
 type TKEY struct {
@@ -1109,7 +1172,7 @@ func (rr *TKEY) len() int {
 		len(rr.Key) + 2 + len(rr.OtherData)
 }
 
-// RFC3597 representes an unknown RR.
+// RFC3597 represents an unknown/generic RR.
 type RFC3597 struct {
 	Hdr   RR_Header
 	Rdata string `dns:"hex"`
@@ -1117,15 +1180,12 @@ type RFC3597 struct {
 
 func (rr *RFC3597) Header() *RR_Header { return &rr.Hdr }
 func (rr *RFC3597) copy() RR           { return &RFC3597{*rr.Hdr.copyHeader(), rr.Rdata} }
+func (rr *RFC3597) len() int           { return rr.Hdr.len() + len(rr.Rdata)/2 + 2 }
 
 func (rr *RFC3597) String() string {
 	s := rr.Hdr.String()
 	s += "\\# " + strconv.Itoa(len(rr.Rdata)/2) + " " + rr.Rdata
 	return s
-}
-
-func (rr *RFC3597) len() int {
-	return rr.Hdr.len() + len(rr.Rdata)/2
 }
 
 type URI struct {
@@ -1136,23 +1196,23 @@ type URI struct {
 }
 
 func (rr *URI) Header() *RR_Header { return &rr.Hdr }
-func (rr *URI) copy() RR           { return &URI{*rr.Hdr.copyHeader(), rr.Weight, rr.Priority, rr.Target} }
+func (rr *URI) copy() RR {
+	cp := make([]string, len(rr.Target), cap(rr.Target))
+	copy(cp, rr.Target)
+	return &URI{*rr.Hdr.copyHeader(), rr.Weight, rr.Priority, cp}
+}
 
 func (rr *URI) String() string {
-	s := rr.Hdr.String() + strconv.Itoa(int(rr.Priority)) +
-		" " + strconv.Itoa(int(rr.Weight))
-	for i, s1 := range rr.Target {
-		if i > 0 {
-			s += " " + strconv.QuoteToASCII(s1)
-		} else {
-			s += strconv.QuoteToASCII(s1)
-		}
-	}
-	return s
+	return rr.Hdr.String() + strconv.Itoa(int(rr.Priority)) +
+		" " + strconv.Itoa(int(rr.Weight)) + sprintTxt(rr.Target)
 }
 
 func (rr *URI) len() int {
-	return rr.Hdr.len() + 4 + len(rr.Target) + 1
+	l := rr.Hdr.len() + 4
+	for _, t := range rr.Target {
+		l += len(t) + 1
+	}
+	return l
 }
 
 type DHCID struct {
@@ -1162,15 +1222,8 @@ type DHCID struct {
 
 func (rr *DHCID) Header() *RR_Header { return &rr.Hdr }
 func (rr *DHCID) copy() RR           { return &DHCID{*rr.Hdr.copyHeader(), rr.Digest} }
-
-func (rr *DHCID) String() string {
-	return rr.Hdr.String() + rr.Digest
-}
-
-func (rr *DHCID) len() int {
-	return rr.Hdr.len() +
-		base64.StdEncoding.DecodedLen(len(rr.Digest))
-}
+func (rr *DHCID) String() string     { return rr.Hdr.String() + rr.Digest }
+func (rr *DHCID) len() int           { return rr.Hdr.len() + base64.StdEncoding.DecodedLen(len(rr.Digest)) }
 
 type TLSA struct {
 	Hdr          RR_Header
@@ -1181,6 +1234,8 @@ type TLSA struct {
 }
 
 func (rr *TLSA) Header() *RR_Header { return &rr.Hdr }
+func (rr *TLSA) len() int           { return rr.Hdr.len() + 3 + len(rr.Certificate)/2 }
+
 func (rr *TLSA) copy() RR {
 	return &TLSA{*rr.Hdr.copyHeader(), rr.Usage, rr.Selector, rr.MatchingType, rr.Certificate}
 }
@@ -1191,10 +1246,6 @@ func (rr *TLSA) String() string {
 		" " + strconv.Itoa(int(rr.Selector)) +
 		" " + strconv.Itoa(int(rr.MatchingType)) +
 		" " + rr.Certificate
-}
-
-func (rr *TLSA) len() int {
-	return rr.Hdr.len() + 3 + len(rr.Certificate)/2
 }
 
 type HIP struct {
@@ -1209,7 +1260,9 @@ type HIP struct {
 
 func (rr *HIP) Header() *RR_Header { return &rr.Hdr }
 func (rr *HIP) copy() RR {
-	return &HIP{*rr.Hdr.copyHeader(), rr.HitLength, rr.PublicKeyAlgorithm, rr.PublicKeyLength, rr.Hit, rr.PublicKey, rr.RendezvousServers}
+	cp := make([]string, len(rr.RendezvousServers), cap(rr.RendezvousServers))
+	copy(cp, rr.RendezvousServers)
+	return &HIP{*rr.Hdr.copyHeader(), rr.HitLength, rr.PublicKeyAlgorithm, rr.PublicKeyLength, rr.Hit, rr.PublicKey, cp}
 }
 
 func (rr *HIP) String() string {
@@ -1218,7 +1271,7 @@ func (rr *HIP) String() string {
 		" " + rr.Hit +
 		" " + rr.PublicKey
 	for _, d := range rr.RendezvousServers {
-		s += " " + d
+		s += " " + sprintName(d)
 	}
 	return s
 }
@@ -1239,24 +1292,18 @@ type NINFO struct {
 }
 
 func (rr *NINFO) Header() *RR_Header { return &rr.Hdr }
-func (rr *NINFO) copy() RR           { return &NINFO{*rr.Hdr.copyHeader(), rr.ZSData} }
-
-func (rr *NINFO) String() string {
-	s := rr.Hdr.String()
-	for i, s1 := range rr.ZSData {
-		if i > 0 {
-			s += " " + strconv.QuoteToASCII(s1)
-		} else {
-			s += strconv.QuoteToASCII(s1)
-		}
-	}
-	return s
+func (rr *NINFO) copy() RR {
+	cp := make([]string, len(rr.ZSData), cap(rr.ZSData))
+	copy(cp, rr.ZSData)
+	return &NINFO{*rr.Hdr.copyHeader(), cp}
 }
+
+func (rr *NINFO) String() string { return rr.Hdr.String() + sprintTxt(rr.ZSData) }
 
 func (rr *NINFO) len() int {
 	l := rr.Hdr.len()
 	for _, t := range rr.ZSData {
-		l += len(t)
+		l += len(t) + 1
 	}
 	return l
 }
@@ -1269,7 +1316,13 @@ type WKS struct {
 }
 
 func (rr *WKS) Header() *RR_Header { return &rr.Hdr }
-func (rr *WKS) copy() RR           { return &WKS{*rr.Hdr.copyHeader(), rr.Address, rr.Protocol, rr.BitMap} }
+func (rr *WKS) len() int           { return rr.Hdr.len() + net.IPv4len + 1 }
+
+func (rr *WKS) copy() RR {
+	cp := make([]uint16, len(rr.BitMap), cap(rr.BitMap))
+	copy(cp, rr.BitMap)
+	return &WKS{*rr.Hdr.copyHeader(), copyIP(rr.Address), rr.Protocol, cp}
+}
 
 func (rr *WKS) String() (s string) {
 	s = rr.Hdr.String()
@@ -1283,10 +1336,6 @@ func (rr *WKS) String() (s string) {
 	return s
 }
 
-func (rr *WKS) len() int {
-	return rr.Hdr.len() + net.IPv4len + 1
-}
-
 type NID struct {
 	Hdr        RR_Header
 	Preference uint16
@@ -1295,16 +1344,13 @@ type NID struct {
 
 func (rr *NID) Header() *RR_Header { return &rr.Hdr }
 func (rr *NID) copy() RR           { return &NID{*rr.Hdr.copyHeader(), rr.Preference, rr.NodeID} }
+func (rr *NID) len() int           { return rr.Hdr.len() + 2 + 8 }
 
 func (rr *NID) String() string {
 	s := rr.Hdr.String() + strconv.Itoa(int(rr.Preference))
 	node := fmt.Sprintf("%0.16x", rr.NodeID)
 	s += " " + node[0:4] + ":" + node[4:8] + ":" + node[8:12] + ":" + node[12:16]
 	return s
-}
-
-func (rr *NID) len() int {
-	return rr.Hdr.len() + 2 + 8
 }
 
 type L32 struct {
@@ -1314,7 +1360,8 @@ type L32 struct {
 }
 
 func (rr *L32) Header() *RR_Header { return &rr.Hdr }
-func (rr *L32) copy() RR           { return &L32{*rr.Hdr.copyHeader(), rr.Preference, rr.Locator32} }
+func (rr *L32) copy() RR           { return &L32{*rr.Hdr.copyHeader(), rr.Preference, copyIP(rr.Locator32)} }
+func (rr *L32) len() int           { return rr.Hdr.len() + net.IPv4len }
 
 func (rr *L32) String() string {
 	if rr.Locator32 == nil {
@@ -1322,10 +1369,6 @@ func (rr *L32) String() string {
 	}
 	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) +
 		" " + rr.Locator32.String()
-}
-
-func (rr *L32) len() int {
-	return rr.Hdr.len() + net.IPv4len
 }
 
 type L64 struct {
@@ -1336,16 +1379,13 @@ type L64 struct {
 
 func (rr *L64) Header() *RR_Header { return &rr.Hdr }
 func (rr *L64) copy() RR           { return &L64{*rr.Hdr.copyHeader(), rr.Preference, rr.Locator64} }
+func (rr *L64) len() int           { return rr.Hdr.len() + 2 + 8 }
 
 func (rr *L64) String() string {
 	s := rr.Hdr.String() + strconv.Itoa(int(rr.Preference))
 	node := fmt.Sprintf("%0.16X", rr.Locator64)
 	s += " " + node[0:4] + ":" + node[4:8] + ":" + node[8:12] + ":" + node[12:16]
 	return s
-}
-
-func (rr *L64) len() int {
-	return rr.Hdr.len() + 2 + 8
 }
 
 type LP struct {
@@ -1356,10 +1396,11 @@ type LP struct {
 
 func (rr *LP) Header() *RR_Header { return &rr.Hdr }
 func (rr *LP) copy() RR           { return &LP{*rr.Hdr.copyHeader(), rr.Preference, rr.Fqdn} }
+func (rr *LP) len() int           { return rr.Hdr.len() + 2 + len(rr.Fqdn) + 1 }
+
 func (rr *LP) String() string {
-	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) + " " + rr.Fqdn
+	return rr.Hdr.String() + strconv.Itoa(int(rr.Preference)) + " " + sprintName(rr.Fqdn)
 }
-func (rr *LP) len() int { return rr.Hdr.len() + 2 + len(rr.Fqdn) + 1 }
 
 type EUI48 struct {
 	Hdr     RR_Header
@@ -1381,35 +1422,25 @@ func (rr *EUI64) copy() RR           { return &EUI64{*rr.Hdr.copyHeader(), rr.Ad
 func (rr *EUI64) String() string     { return rr.Hdr.String() + euiToString(rr.Address, 64) }
 func (rr *EUI64) len() int           { return rr.Hdr.len() + 8 }
 
+// Support in incomplete - just handle it as unknown record
+/*
 type CAA struct {
 	Hdr   RR_Header
 	Flag  uint8
 	Tag   string
-	Value []string `dns:"txt"`
+	Value string `dns:"octet"`
 }
 
 func (rr *CAA) Header() *RR_Header { return &rr.Hdr }
 func (rr *CAA) copy() RR           { return &CAA{*rr.Hdr.copyHeader(), rr.Flag, rr.Tag, rr.Value} }
+func (rr *CAA) len() int           { return rr.Hdr.len() + 1 + len(rr.Tag) + 1 + len(rr.Value) }
 
 func (rr *CAA) String() string {
 	s := rr.Hdr.String() + strconv.FormatInt(int64(rr.Flag), 10) + " " + rr.Tag
-	for i, s1 := range rr.Value {
-		if i > 0 {
-			s += " " + strconv.QuoteToASCII(s1)
-		} else {
-			s += strconv.QuoteToASCII(s1)
-		}
-	}
+	s += strconv.QuoteToASCII(rr.Value)
 	return s
 }
-
-func (rr *CAA) len() int {
-	l := rr.Hdr.len() + 1 + len(rr.Tag)
-	for _, t := range rr.Value {
-		l += len(t)
-	}
-	return l
-}
+*/
 
 type UID struct {
 	Hdr RR_Header
@@ -1438,8 +1469,28 @@ type UINFO struct {
 
 func (rr *UINFO) Header() *RR_Header { return &rr.Hdr }
 func (rr *UINFO) copy() RR           { return &UINFO{*rr.Hdr.copyHeader(), rr.Uinfo} }
-func (rr *UINFO) String() string     { return rr.Hdr.String() + strconv.QuoteToASCII(rr.Uinfo) }
+func (rr *UINFO) String() string     { return rr.Hdr.String() + sprintTxt([]string{rr.Uinfo}) }
 func (rr *UINFO) len() int           { return rr.Hdr.len() + len(rr.Uinfo) + 1 }
+
+type EID struct {
+	Hdr      RR_Header
+	Endpoint string `dns:"hex"`
+}
+
+func (rr *EID) Header() *RR_Header { return &rr.Hdr }
+func (rr *EID) copy() RR           { return &EID{*rr.Hdr.copyHeader(), rr.Endpoint} }
+func (rr *EID) String() string     { return rr.Hdr.String() + strings.ToUpper(rr.Endpoint) }
+func (rr *EID) len() int           { return rr.Hdr.len() + len(rr.Endpoint)/2 }
+
+type NIMLOC struct {
+	Hdr     RR_Header
+	Locator string `dns:"hex"`
+}
+
+func (rr *NIMLOC) Header() *RR_Header { return &rr.Hdr }
+func (rr *NIMLOC) copy() RR           { return &NIMLOC{*rr.Hdr.copyHeader(), rr.Locator} }
+func (rr *NIMLOC) String() string     { return rr.Hdr.String() + strings.ToUpper(rr.Locator) }
+func (rr *NIMLOC) len() int           { return rr.Hdr.len() + len(rr.Locator)/2 }
 
 // TimeToString translates the RRSIG's incep. and expir. times to the
 // string representation used when printing the record.
@@ -1508,63 +1559,76 @@ func euiToString(eui uint64, bits int) (hex string) {
 	return
 }
 
+// copyIP returns a copy of ip.
+func copyIP(ip net.IP) net.IP {
+	p := make(net.IP, len(ip))
+	copy(p, ip)
+	return p
+}
+
 // Map of constructors for each RR wire type.
 var rr_mk = map[uint16]func() RR{
-	TypeCNAME:      func() RR { return new(CNAME) },
-	TypeHINFO:      func() RR { return new(HINFO) },
-	TypeMB:         func() RR { return new(MB) },
-	TypeMG:         func() RR { return new(MG) },
-	TypeMD:         func() RR { return new(MD) },
-	TypeMF:         func() RR { return new(MF) },
-	TypeMINFO:      func() RR { return new(MINFO) },
-	TypeRP:         func() RR { return new(RP) },
-	TypeAFSDB:      func() RR { return new(AFSDB) },
-	TypeX25:        func() RR { return new(X25) },
-	TypeMR:         func() RR { return new(MR) },
-	TypeMX:         func() RR { return new(MX) },
-	TypeRKEY:       func() RR { return new(RKEY) },
-	TypeNINFO:      func() RR { return new(NINFO) },
-	TypeNS:         func() RR { return new(NS) },
-	TypePTR:        func() RR { return new(PTR) },
-	TypeSOA:        func() RR { return new(SOA) },
-	TypeRT:         func() RR { return new(RT) },
-	TypeTXT:        func() RR { return new(TXT) },
-	TypeSRV:        func() RR { return new(SRV) },
-	TypeNAPTR:      func() RR { return new(NAPTR) },
-	TypeDNAME:      func() RR { return new(DNAME) },
-	TypeA:          func() RR { return new(A) },
-	TypeWKS:        func() RR { return new(WKS) },
-	TypeAAAA:       func() RR { return new(AAAA) },
-	TypeLOC:        func() RR { return new(LOC) },
-	TypeOPT:        func() RR { return new(OPT) },
-	TypeDS:         func() RR { return new(DS) },
+	TypeA:     func() RR { return new(A) },
+	TypeAAAA:  func() RR { return new(AAAA) },
+	TypeAFSDB: func() RR { return new(AFSDB) },
+	//	TypeCAA:        func() RR { return new(CAA) },
 	TypeCDS:        func() RR { return new(CDS) },
 	TypeCERT:       func() RR { return new(CERT) },
-	TypeKX:         func() RR { return new(KX) },
-	TypeSPF:        func() RR { return new(SPF) },
-	TypeTALINK:     func() RR { return new(TALINK) },
-	TypeSSHFP:      func() RR { return new(SSHFP) },
-	TypeRRSIG:      func() RR { return new(RRSIG) },
-	TypeNSEC:       func() RR { return new(NSEC) },
-	TypeDNSKEY:     func() RR { return new(DNSKEY) },
-	TypeNSEC3:      func() RR { return new(NSEC3) },
+	TypeCNAME:      func() RR { return new(CNAME) },
 	TypeDHCID:      func() RR { return new(DHCID) },
-	TypeNSEC3PARAM: func() RR { return new(NSEC3PARAM) },
-	TypeTKEY:       func() RR { return new(TKEY) },
-	TypeTSIG:       func() RR { return new(TSIG) },
-	TypeURI:        func() RR { return new(URI) },
-	TypeTA:         func() RR { return new(TA) },
 	TypeDLV:        func() RR { return new(DLV) },
-	TypeTLSA:       func() RR { return new(TLSA) },
-	TypeHIP:        func() RR { return new(HIP) },
-	TypeNID:        func() RR { return new(NID) },
-	TypeL32:        func() RR { return new(L32) },
-	TypeL64:        func() RR { return new(L64) },
-	TypeLP:         func() RR { return new(LP) },
+	TypeDNAME:      func() RR { return new(DNAME) },
+	TypeDNSKEY:     func() RR { return new(DNSKEY) },
+	TypeDS:         func() RR { return new(DS) },
 	TypeEUI48:      func() RR { return new(EUI48) },
 	TypeEUI64:      func() RR { return new(EUI64) },
-	TypeCAA:        func() RR { return new(CAA) },
-	TypeUID:        func() RR { return new(UID) },
 	TypeGID:        func() RR { return new(GID) },
+	TypeGPOS:       func() RR { return new(GPOS) },
+	TypeEID:        func() RR { return new(EID) },
+	TypeHINFO:      func() RR { return new(HINFO) },
+	TypeHIP:        func() RR { return new(HIP) },
+	TypeKX:         func() RR { return new(KX) },
+	TypeL32:        func() RR { return new(L32) },
+	TypeL64:        func() RR { return new(L64) },
+	TypeLOC:        func() RR { return new(LOC) },
+	TypeLP:         func() RR { return new(LP) },
+	TypeMB:         func() RR { return new(MB) },
+	TypeMD:         func() RR { return new(MD) },
+	TypeMF:         func() RR { return new(MF) },
+	TypeMG:         func() RR { return new(MG) },
+	TypeMINFO:      func() RR { return new(MINFO) },
+	TypeMR:         func() RR { return new(MR) },
+	TypeMX:         func() RR { return new(MX) },
+	TypeNAPTR:      func() RR { return new(NAPTR) },
+	TypeNID:        func() RR { return new(NID) },
+	TypeNINFO:      func() RR { return new(NINFO) },
+	TypeNIMLOC:     func() RR { return new(NIMLOC) },
+	TypeNS:         func() RR { return new(NS) },
+	TypeNSAP:       func() RR { return new(NSAP) },
+	TypeNSAPPTR:    func() RR { return new(NSAPPTR) },
+	TypeNSEC3:      func() RR { return new(NSEC3) },
+	TypeNSEC3PARAM: func() RR { return new(NSEC3PARAM) },
+	TypeNSEC:       func() RR { return new(NSEC) },
+	TypeOPT:        func() RR { return new(OPT) },
+	TypePTR:        func() RR { return new(PTR) },
+	TypeRKEY:       func() RR { return new(RKEY) },
+	TypeRP:         func() RR { return new(RP) },
+	TypePX:         func() RR { return new(PX) },
+	TypeRRSIG:      func() RR { return new(RRSIG) },
+	TypeRT:         func() RR { return new(RT) },
+	TypeSOA:        func() RR { return new(SOA) },
+	TypeSPF:        func() RR { return new(SPF) },
+	TypeSRV:        func() RR { return new(SRV) },
+	TypeSSHFP:      func() RR { return new(SSHFP) },
+	TypeTA:         func() RR { return new(TA) },
+	TypeTALINK:     func() RR { return new(TALINK) },
+	TypeTKEY:       func() RR { return new(TKEY) },
+	TypeTLSA:       func() RR { return new(TLSA) },
+	TypeTSIG:       func() RR { return new(TSIG) },
+	TypeTXT:        func() RR { return new(TXT) },
+	TypeUID:        func() RR { return new(UID) },
 	TypeUINFO:      func() RR { return new(UINFO) },
+	TypeURI:        func() RR { return new(URI) },
+	TypeWKS:        func() RR { return new(WKS) },
+	TypeX25:        func() RR { return new(X25) },
 }

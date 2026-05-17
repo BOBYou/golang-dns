@@ -166,7 +166,7 @@ func (k *DNSKEY) ToDS(h int) *DS {
 	wire = wire[:n]
 
 	owner := make([]byte, 255)
-	off, err1 := PackDomainName(k.Hdr.Name, owner, 0, nil, false)
+	off, err1 := PackDomainName(strings.ToLower(k.Hdr.Name), owner, 0, nil, false)
 	if err1 != nil {
 		return nil
 	}
@@ -205,6 +205,8 @@ func (k *DNSKEY) ToDS(h int) *DS {
 // The rest is copied from the RRset. Sign returns true when the signing went OK,
 // otherwise false.
 // There is no check if RRSet is a proper (RFC 2181) RRSet.
+// If OrigTTL is non zero, it is used as-is, otherwise the TTL of the RRset
+// is used as the OrigTTL.
 func (rr *RRSIG) Sign(k PrivateKey, rrset []RR) error {
 	if k == nil {
 		return ErrPrivKey
@@ -217,8 +219,9 @@ func (rr *RRSIG) Sign(k PrivateKey, rrset []RR) error {
 	rr.Hdr.Rrtype = TypeRRSIG
 	rr.Hdr.Name = rrset[0].Header().Name
 	rr.Hdr.Class = rrset[0].Header().Class
-	rr.OrigTtl = rrset[0].Header().Ttl
-	rr.TypeCovered = rrset[0].Header().Rrtype
+	if rr.OrigTtl == 0 { // If set don't override
+		rr.OrigTtl = rrset[0].Header().Ttl
+	}
 	rr.TypeCovered = rrset[0].Header().Rrtype
 	rr.Labels = uint8(CountLabel(rrset[0].Header().Name))
 
@@ -244,9 +247,9 @@ func (rr *RRSIG) Sign(k PrivateKey, rrset []RR) error {
 		return err
 	}
 	signdata = signdata[:n]
-	wire := rawSignatureData(rrset, rr)
-	if wire == nil {
-		return ErrSigGen
+	wire, err := rawSignatureData(rrset, rr)
+	if err != nil {
+		return err
 	}
 	signdata = append(signdata, wire...)
 
@@ -356,9 +359,9 @@ func (rr *RRSIG) Verify(k *DNSKEY, rrset []RR) error {
 		return err
 	}
 	signeddata = signeddata[:n]
-	wire := rawSignatureData(rrset, rr)
-	if wire == nil {
-		return ErrSigGen
+	wire, err := rawSignatureData(rrset, rr)
+	if err != nil {
+		return err
 	}
 	signeddata = append(signeddata, wire...)
 
@@ -424,9 +427,15 @@ func (rr *RRSIG) Verify(k *DNSKEY, rrset []RR) error {
 }
 
 // ValidityPeriod uses RFC1982 serial arithmetic to calculate
-// if a signature period is valid.
-func (rr *RRSIG) ValidityPeriod() bool {
-	utc := time.Now().UTC().Unix()
+// if a signature period is valid. If t is the zero time, the
+// current time is taken other t is.
+func (rr *RRSIG) ValidityPeriod(t time.Time) bool {
+	var utc int64
+	if t.IsZero() {
+		utc = time.Now().UTC().Unix()
+	} else {
+		utc = t.UTC().Unix()
+	}
 	modi := (int64(rr.Inception) - utc) / year68
 	mode := (int64(rr.Expiration) - utc) / year68
 	ti := int64(rr.Inception) + (modi * year68)
@@ -628,16 +637,16 @@ func dsaToBuf(_Q, _P, _G, _Y *big.Int) []byte {
 
 type wireSlice [][]byte
 
-func (p wireSlice) Len() int { return len(p) }
+func (p wireSlice) Len() int      { return len(p) }
+func (p wireSlice) Swap(i, j int) { p[i], p[j] = p[j], p[i] }
 func (p wireSlice) Less(i, j int) bool {
 	_, ioff, _ := UnpackDomainName(p[i], 0)
 	_, joff, _ := UnpackDomainName(p[j], 0)
 	return bytes.Compare(p[i][ioff+10:], p[j][joff+10:]) < 0
 }
-func (p wireSlice) Swap(i, j int) { p[i], p[j] = p[j], p[i] }
 
 // Return the raw signature data.
-func rawSignatureData(rrset []RR, s *RRSIG) (buf []byte) {
+func rawSignatureData(rrset []RR, s *RRSIG) (buf []byte, err error) {
 	wires := make(wireSlice, len(rrset))
 	for i, r := range rrset {
 		r1 := r.copy()
@@ -654,7 +663,7 @@ func rawSignatureData(rrset []RR, s *RRSIG) (buf []byte) {
 		//   NS, MD, MF, CNAME, SOA, MB, MG, MR, PTR,
 		//   HINFO, MINFO, MX, RP, AFSDB, RT, SIG, PX, NXT, NAPTR, KX,
 		//   SRV, DNAME, A6
-		switch x := r.(type) {
+		switch x := r1.(type) {
 		case *NS:
 			x.Ns = strings.ToLower(x.Ns)
 		case *CNAME:
@@ -685,10 +694,10 @@ func rawSignatureData(rrset []RR, s *RRSIG) (buf []byte) {
 			x.Target = strings.ToLower(x.Target)
 		}
 		// 6.2. Canonical RR Form. (5) - origTTL
-		wire := make([]byte, r.len()*2) // TODO(mg): *2 ?
+		wire := make([]byte, r1.len()+1) // +1 to be safe(r)
 		off, err1 := PackRR(r1, wire, 0, nil, false)
 		if err1 != nil {
-			return nil
+			return nil, err1
 		}
 		wire = wire[:off]
 		wires[i] = wire
@@ -697,7 +706,7 @@ func rawSignatureData(rrset []RR, s *RRSIG) (buf []byte) {
 	for _, wire := range wires {
 		buf = append(buf, wire...)
 	}
-	return
+	return buf, nil
 }
 
 // Map for algorithm names.

@@ -5,14 +5,14 @@
 package dns
 
 import (
+	"errors"
 	"net"
 	"strconv"
 )
 
 const hexDigit = "0123456789abcdef"
 
-// Everything is assumed in the ClassINET class. If
-// you need other classes you are on your own.
+// Everything is assumed in ClassINET.
 
 // SetReply creates a reply packet from a request message.
 func (dns *Msg) SetReply(request *Msg) *Msg {
@@ -49,15 +49,8 @@ func (dns *Msg) SetNotify(z string) *Msg {
 
 // SetRcode creates an error packet suitable for the request.
 func (dns *Msg) SetRcode(request *Msg, rcode int) *Msg {
+	dns.SetReply(request)
 	dns.Rcode = rcode
-	dns.Opcode = OpcodeQuery
-	dns.Response = true
-	dns.Id = request.Id
-	// Note that this is actually a FORMERR
-	if len(request.Question) > 0 {
-		dns.Question = make([]Question, 1)
-		dns.Question[0] = request.Question[0]
-	}
 	return dns
 }
 
@@ -172,6 +165,18 @@ func IsSubDomain(parent, child string) bool {
 	return CompareDomainName(parent, child) == CountLabel(parent)
 }
 
+// IsMsg sanity checks buf and returns an error if it isn't a valid DNS packet.
+// The checking is performed on the binary payload.
+func IsMsg(buf []byte) error {
+	// Header
+	if len(buf) < 12 {
+		return errors.New("dns: bad message header")
+	}
+	// Header: Opcode
+
+	return nil
+}
+
 // IsFqdn checks if a domain name is fully qualified.
 func IsFqdn(s string) bool {
 	l := len(s)
@@ -193,7 +198,7 @@ func Fqdn(s string) string {
 // Copied from the official Go code.
 
 // ReverseAddr returns the in-addr.arpa. or ip6.arpa. hostname of the IP
-// address addr suitable for rDNS (PTR) record lookup or an error if it fails
+// address suitable for reverse DNS (PTR) record lookups or an error if it fails
 // to parse the IP address.
 func ReverseAddr(addr string) (arpa string, err error) {
 	ip := net.ParseIP(addr)
@@ -219,22 +224,23 @@ func ReverseAddr(addr string) (arpa string, err error) {
 	return string(buf), nil
 }
 
-// String returns the string representation for the type t
+// String returns the string representation for the type t.
 func (t Type) String() string {
 	if t1, ok := TypeToString[uint16(t)]; ok {
 		return t1
-	} else {
-		return "TYPE" + strconv.Itoa(int(t))
 	}
-	panic("dns: not reached") // go < 1.1 compat
+	return "TYPE" + strconv.Itoa(int(t))
 }
 
-// String returns the string representation for the class c
+// String returns the string representation for the class c.
 func (c Class) String() string {
 	if c1, ok := ClassToString[uint16(c)]; ok {
 		return c1
-	} else {
-		return "CLASS" + strconv.Itoa(int(c))
 	}
-	panic("dns: not reached")
+	return "CLASS" + strconv.Itoa(int(c))
+}
+
+// String returns the string representation for the name n.
+func (n Name) String() string {
+	return sprintName(string(n))
 }
