@@ -122,9 +122,24 @@ func setRR(h RR_Header, c chan lex, o, f string) (RR, *ParseError, string) {
 	case TypeLOC:
 		r, e = setLOC(h, c, f)
 		goto Slurp
+	case TypeNSAPPTR:
+		r, e = setNSAPPTR(h, c, o, f)
+		goto Slurp
+	case TypeGPOS:
+		r, e = setGPOS(h, c, f)
+		goto Slurp
+	case TypePX:
+		r, e = setPX(h, c, o, f)
+		goto Slurp
 	// These types have a variable ending: either chunks of txt or chunks/base64 or hex.
 	// They need to search for the end of the RR themselves, hence they look for the ending
 	// newline. Thus there is no need to slurp the remainder, because there is none.
+	case TypeEID:
+		return setEID(h, c, f)
+	case TypeNIMLOC:
+		return setNIMLOC(h, c, f)
+	case TypeNSAP:
+		return setNSAP(h, c, f)
 	case TypeDNSKEY:
 		return setDNSKEY(h, c, f)
 	case TypeRKEY:
@@ -208,9 +223,11 @@ func endingToTxtSlice(c chan lex, errstr, f string) ([]string, *ParseError, stri
 	switch l.value == _QUOTE {
 	case true: // A number of quoted string
 		s = make([]string, 0)
+		empty := true
 		for l.value != _NEWLINE && l.value != _EOF {
 			switch l.value {
 			case _STRING:
+				empty = false
 				s = append(s, l.token)
 			case _BLANK:
 				if quote {
@@ -218,7 +235,11 @@ func endingToTxtSlice(c chan lex, errstr, f string) ([]string, *ParseError, stri
 					return nil, &ParseError{f, errstr, l}, ""
 				}
 			case _QUOTE:
+				if empty && quote {
+					s = append(s, "")
+				}
 				quote = !quote
+				empty = true
 			default:
 				return nil, &ParseError{f, errstr, l}, ""
 			}
@@ -294,6 +315,26 @@ func setPTR(h RR_Header, c chan lex, o, f string) (RR, *ParseError) {
 	_, ok := IsDomainName(l.token)
 	if !ok {
 		return nil, &ParseError{f, "bad PTR Ptr", l}
+	}
+	if rr.Ptr[l.length-1] != '.' {
+		rr.Ptr = appendOrigin(rr.Ptr, o)
+	}
+	return rr, nil
+}
+
+func setNSAPPTR(h RR_Header, c chan lex, o, f string) (RR, *ParseError) {
+	rr := new(NSAPPTR)
+	rr.Hdr = h
+
+	l := <-c
+	rr.Ptr = l.token
+	if l.token == "@" {
+		rr.Ptr = o
+		return rr, nil
+	}
+	_, ok := IsDomainName(l.token)
+	if !ok {
+		return nil, &ParseError{f, "bad NSAP-PTR Ptr", l}
 	}
 	if rr.Ptr[l.length-1] != '.' {
 		rr.Ptr = appendOrigin(rr.Ptr, o)
@@ -1091,7 +1132,15 @@ func setRRSIG(h RR_Header, c chan lex, o, f string) (RR, *ParseError, string) {
 	rr.Hdr = h
 	l := <-c
 	if t, ok := StringToType[strings.ToUpper(l.token)]; !ok {
-		return nil, &ParseError{f, "bad RRSIG Typecovered", l}, ""
+		if strings.HasPrefix(strings.ToUpper(l.token), "TYPE") {
+			if t, ok = typeToInt(l.token); !ok {
+				return nil, &ParseError{f, "bad RRSIG Typecovered", l}, ""
+			} else {
+				rr.TypeCovered = t
+			}
+		} else {
+			return nil, &ParseError{f, "bad RRSIG Typecovered", l}, ""
+		}
 	} else {
 		rr.TypeCovered = t
 	}
@@ -1119,14 +1168,24 @@ func setRRSIG(h RR_Header, c chan lex, o, f string) (RR, *ParseError, string) {
 	<-c // _BLANK
 	l = <-c
 	if i, err := StringToTime(l.token); err != nil {
-		return nil, &ParseError{f, "bad RRSIG Expiration", l}, ""
+		// Try to see if all numeric and use it as epoch
+		if i, err := strconv.ParseInt(l.token, 10, 64); err == nil {
+			// TODO(miek): error out on > MAX_UINT32, same below
+			rr.Expiration = uint32(i)
+		} else {
+			return nil, &ParseError{f, "bad RRSIG Expiration", l}, ""
+		}
 	} else {
 		rr.Expiration = i
 	}
 	<-c // _BLANK
 	l = <-c
 	if i, err := StringToTime(l.token); err != nil {
-		return nil, &ParseError{f, "bad RRSIG Inception", l}, ""
+		if i, err := strconv.ParseInt(l.token, 10, 64); err == nil {
+			rr.Inception = uint32(i)
+		} else {
+			return nil, &ParseError{f, "bad RRSIG Inception", l}, ""
+		}
 	} else {
 		rr.Inception = i
 	}
@@ -1360,7 +1419,7 @@ func setWKS(h RR_Header, c chan lex, f string) (RR, *ParseError, string) {
 	l := <-c
 	rr.Address = net.ParseIP(l.token)
 	if rr.Address == nil {
-		return nil, &ParseError{f, "bad WKS Adress", l}, ""
+		return nil, &ParseError{f, "bad WKS Address", l}, ""
 	}
 
 	<-c // _BLANK
@@ -1528,6 +1587,72 @@ func setDS(h RR_Header, c chan lex, f string) (RR, *ParseError, string) {
 	}
 	rr.Digest = s
 	return rr, nil, c1
+}
+
+func setEID(h RR_Header, c chan lex, f string) (RR, *ParseError, string) {
+	rr := new(EID)
+	rr.Hdr = h
+	s, e, c1 := endingToString(c, "bad EID Endpoint", f)
+	if e != nil {
+		return nil, e, c1
+	}
+	rr.Endpoint = s
+	return rr, nil, c1
+}
+
+func setNIMLOC(h RR_Header, c chan lex, f string) (RR, *ParseError, string) {
+	rr := new(NIMLOC)
+	rr.Hdr = h
+	s, e, c1 := endingToString(c, "bad NIMLOC Locator", f)
+	if e != nil {
+		return nil, e, c1
+	}
+	rr.Locator = s
+	return rr, nil, c1
+}
+
+func setNSAP(h RR_Header, c chan lex, f string) (RR, *ParseError, string) {
+	rr := new(NSAP)
+	rr.Hdr = h
+	l := <-c
+	if i, e := strconv.Atoi(l.token); e != nil {
+		return nil, &ParseError{f, "bad NSAP Length", l}, ""
+	} else {
+		rr.Length = uint8(i)
+	}
+	<-c // _BLANK
+	s, e, c1 := endingToString(c, "bad NSAP Nsap", f)
+	if e != nil {
+		return nil, e, c1
+	}
+	rr.Nsap = s
+	return rr, nil, c1
+}
+
+func setGPOS(h RR_Header, c chan lex, f string) (RR, *ParseError) {
+	rr := new(GPOS)
+	rr.Hdr = h
+	l := <-c
+	if _, e := strconv.ParseFloat(l.token, 64); e != nil {
+		return nil, &ParseError{f, "bad GPOS Longitude", l}
+	} else {
+		rr.Longitude = l.token
+	}
+	<-c // _BLANK
+	l = <-c
+	if _, e := strconv.ParseFloat(l.token, 64); e != nil {
+		return nil, &ParseError{f, "bad GPOS Latitude", l}
+	} else {
+		rr.Latitude = l.token
+	}
+	<-c // _BLANK
+	l = <-c
+	if _, e := strconv.ParseFloat(l.token, 64); e != nil {
+		return nil, &ParseError{f, "bad GPOS Altitude", l}
+	} else {
+		rr.Altitude = l.token
+	}
+	return rr, nil
 }
 
 func setCDS(h RR_Header, c chan lex, f string) (RR, *ParseError, string) {
@@ -1923,4 +2048,45 @@ func setUINFO(h RR_Header, c chan lex, f string) (RR, *ParseError, string) {
 	}
 	rr.Uinfo = s[0] // silently discard anything above
 	return rr, nil, c1
+}
+
+func setPX(h RR_Header, c chan lex, o, f string) (RR, *ParseError) {
+	rr := new(PX)
+	rr.Hdr = h
+
+	l := <-c
+	if i, e := strconv.Atoi(l.token); e != nil {
+		return nil, &ParseError{f, "bad PX Preference", l}
+	} else {
+		rr.Preference = uint16(i)
+	}
+	<-c     // _BLANK
+	l = <-c // _STRING
+	rr.Map822 = l.token
+	if l.token == "@" {
+		rr.Map822 = o
+		return rr, nil
+	}
+	_, ok := IsDomainName(l.token)
+	if !ok {
+		return nil, &ParseError{f, "bad PX Map822", l}
+	}
+	if rr.Map822[l.length-1] != '.' {
+		rr.Map822 = appendOrigin(rr.Map822, o)
+	}
+	<-c     // _BLANK
+	l = <-c // _STRING
+	rr.Mapx400 = l.token
+	if l.token == "@" {
+		rr.Mapx400 = o
+		return rr, nil
+	}
+	_, ok = IsDomainName(l.token)
+	if !ok {
+		return nil, &ParseError{f, "bad PX Mapx400", l}
+	}
+	if rr.Mapx400[l.length-1] != '.' {
+		rr.Mapx400 = appendOrigin(rr.Mapx400, o)
+	}
+	return rr, nil
 }

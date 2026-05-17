@@ -24,8 +24,8 @@ type ClientConfig struct {
 
 // ClientConfigFromFile parses a resolv.conf(5) like file and returns
 // a *ClientConfig.
-func ClientConfigFromFile(conf string) (*ClientConfig, error) {
-	file, err := os.Open(conf)
+func ClientConfigFromFile(resolvconf string) (*ClientConfig, error) {
+	file, err := os.Open(resolvconf)
 	if err != nil {
 		return nil, err
 	}
@@ -50,14 +50,7 @@ func ClientConfigFromFile(conf string) (*ClientConfig, error) {
 				// just an IP address.  Otherwise we need DNS
 				// to look it up.
 				name := f[1]
-				// Don't use this. net.JoinHostPort will fix this for you
-				//				switch x := net.ParseIP(name); true {
-				//				case x.To4() != nil:
-				//					c.Servers = append(c.Servers, name)
-				//				case x.To16() != nil:
-				//					name = "[" + name + "]"
 				c.Servers = append(c.Servers, name)
-				//				}
 			}
 
 		case "domain": // set search path to just this domain

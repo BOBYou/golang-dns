@@ -5,7 +5,7 @@
 // EDNS0
 //
 // EDNS0 is an extension mechanism for the DNS defined in RFC 2671 and updated
-// by RFC 6891. It defines a standard RR type, the OPT RR, which is then completely
+// by RFC 6891. It defines an new RR type, the OPT RR, which is then completely
 // abused.
 // Basic use pattern for creating an (empty) OPT RR:
 //
@@ -14,7 +14,7 @@
 //	o.Hdr.Rrtype = dns.TypeOPT
 //
 // The rdata of an OPT RR consists out of a slice of EDNS0 interfaces. Currently
-// only a few have been standardized: EDNS0_NSID (RFC 5001) and EDNS0_SUBNET (draft). Note that
+// only a few have been standardized: EDNS0_NSID (RFC 5001) and EDNS0_SUBNET (RFC 6891). Note that
 // these options may be combined in an OPT RR.
 // Basic use pattern for a server to check if (and which) options are set:
 //
@@ -38,14 +38,16 @@ import (
 
 // EDNS0 Option codes.
 const (
-	EDNS0LLQ    = 0x1    // long lived queries: http://tools.ietf.org/html/draft-sekar-dns-llq-01
-	EDNS0UL     = 0x2    // update lease draft: http://files.dns-sd.org/draft-sekar-dns-ul.txt
-	EDNS0NSID   = 0x3    // nsid (RFC5001)
-	EDNS0SUBNET = 0x50fa // client-subnet draft: http://tools.ietf.org/html/draft-vandergaast-edns-client-subnet-01
-	EDNS0DAU    = 0x5    // DNSSEC Algorithm Understood
-	EDNS0DHU    = 0x6    // DS Hash Understood
-	EDNS0N3U    = 0x7    // NSEC3 Hash Understood
-	_DO         = 1 << 7 // dnssec ok
+	EDNS0LLQ         = 0x1    // long lived queries: http://tools.ietf.org/html/draft-sekar-dns-llq-01
+	EDNS0UL          = 0x2    // update lease draft: http://files.dns-sd.org/draft-sekar-dns-ul.txt
+	EDNS0NSID        = 0x3    // nsid (RFC5001)
+	EDNS0DAU         = 0x5    // DNSSEC Algorithm Understood
+	EDNS0DHU         = 0x6    // DS Hash Understood
+	EDNS0N3U         = 0x7    // NSEC3 Hash Understood
+	EDNS0SUBNET      = 0x8    // client-subnet (RFC6891)
+	EDNS0EXPIRE      = 0x9    // EDNS0 expire
+	EDNS0SUBNETDRAFT = 0x50fa // client-subnet draft: http://tools.ietf.org/html/draft-vandergaast-edns-client-subnet-01
+	_DO              = 1 << 7 // dnssec ok
 )
 
 type OPT struct {
@@ -80,6 +82,9 @@ func (rr *OPT) String() string {
 			}
 		case *EDNS0_SUBNET:
 			s += "\n; SUBNET: " + o.String()
+			if o.(*EDNS0_SUBNET).DraftOption {
+				s += " (draft)"
+			}
 		case *EDNS0_UL:
 			s += "\n; UPDATE LEASE: " + o.String()
 		case *EDNS0_LLQ:
@@ -146,10 +151,7 @@ func (rr *OPT) SetDo() {
 }
 
 // EDNS0 defines an EDNS0 Option. An OPT RR can have multiple options appended to
-// it. Basic use pattern for adding an option to and OPT RR:
-//
-//	// o is the OPT RR, e is the EDNS0 option
-//	o.Option = append(o.Option, e)
+// it.
 type EDNS0 interface {
 	// Option returns the option code for the option.
 	Option() uint16
@@ -157,13 +159,13 @@ type EDNS0 interface {
 	pack() ([]byte, error)
 	// unpack sets the data as found in the buffer. Is also sets
 	// the length of the slice as the length of the option data.
-	unpack([]byte)
+	unpack([]byte) error
 	// String returns the string representation of the option.
 	String() string
 }
 
-// The nsid EDNS0 option is used to retrieve some sort of nameserver
-// identifier. When seding a request Nsid must be set to the empty string
+// The nsid EDNS0 option is used to retrieve a nameserver
+// identifier. When sending a request Nsid must be set to the empty string
 // The identifier is an opaque string encoded as hex.
 // Basic use pattern for creating an nsid option:
 //
@@ -172,14 +174,11 @@ type EDNS0 interface {
 //	o.Hdr.Rrtype = dns.TypeOPT
 //	e := new(dns.EDNS0_NSID)
 //	e.Code = dns.EDNS0NSID
+//	e.Nsid = "AA"
 //	o.Option = append(o.Option, e)
 type EDNS0_NSID struct {
 	Code uint16 // Always EDNS0NSID
 	Nsid string // This string needs to be hex encoded
-}
-
-func (e *EDNS0_NSID) Option() uint16 {
-	return EDNS0NSID
 }
 
 func (e *EDNS0_NSID) pack() ([]byte, error) {
@@ -190,13 +189,9 @@ func (e *EDNS0_NSID) pack() ([]byte, error) {
 	return h, nil
 }
 
-func (e *EDNS0_NSID) unpack(b []byte) {
-	e.Nsid = hex.EncodeToString(b)
-}
-
-func (e *EDNS0_NSID) String() string {
-	return string(e.Nsid)
-}
+func (e *EDNS0_NSID) Option() uint16        { return EDNS0NSID }
+func (e *EDNS0_NSID) unpack(b []byte) error { e.Nsid = hex.EncodeToString(b); return nil }
+func (e *EDNS0_NSID) String() string        { return string(e.Nsid) }
 
 // The subnet EDNS0 option is used to give the remote nameserver
 // an idea of where the client lives. It can then give back a different
@@ -220,9 +215,13 @@ type EDNS0_SUBNET struct {
 	SourceNetmask uint8
 	SourceScope   uint8
 	Address       net.IP
+	DraftOption   bool // Set to true if using the old (0x50fa) option code
 }
 
 func (e *EDNS0_SUBNET) Option() uint16 {
+	if e.DraftOption {
+		return EDNS0SUBNETDRAFT
+	}
 	return EDNS0SUBNET
 }
 
@@ -274,10 +273,10 @@ func (e *EDNS0_SUBNET) pack() ([]byte, error) {
 	return b, nil
 }
 
-func (e *EDNS0_SUBNET) unpack(b []byte) {
+func (e *EDNS0_SUBNET) unpack(b []byte) error {
 	lb := len(b)
 	if lb < 4 {
-		return
+		return ErrBuf
 	}
 	e.Family, _ = unpackUint16(b, 0)
 	e.SourceNetmask = b[2]
@@ -287,7 +286,7 @@ func (e *EDNS0_SUBNET) unpack(b []byte) {
 		addr := make([]byte, 4)
 		for i := 0; i < int(e.SourceNetmask/8); i++ {
 			if 4+i > len(b) {
-				break
+				return ErrBuf
 			}
 			addr[i] = b[4+i]
 		}
@@ -296,7 +295,7 @@ func (e *EDNS0_SUBNET) unpack(b []byte) {
 		addr := make([]byte, 16)
 		for i := 0; i < int(e.SourceNetmask/8); i++ {
 			if 4+i > len(b) {
-				break
+				return ErrBuf
 			}
 			addr[i] = b[4+i]
 		}
@@ -304,7 +303,7 @@ func (e *EDNS0_SUBNET) unpack(b []byte) {
 			addr[5], addr[6], addr[7], addr[8], addr[9], addr[10],
 			addr[11], addr[12], addr[13], addr[14], addr[15]}
 	}
-	return
+	return nil
 }
 
 func (e *EDNS0_SUBNET) String() (s string) {
@@ -336,10 +335,6 @@ type EDNS0_UL struct {
 	Lease uint32
 }
 
-func (e *EDNS0_UL) Option() uint16 {
-	return EDNS0UL
-}
-
 // Copied: http://golang.org/src/pkg/net/dnsmsg.go
 func (e *EDNS0_UL) pack() ([]byte, error) {
 	b := make([]byte, 4)
@@ -350,13 +345,15 @@ func (e *EDNS0_UL) pack() ([]byte, error) {
 	return b, nil
 }
 
-func (e *EDNS0_UL) unpack(b []byte) {
+func (e *EDNS0_UL) Option() uint16 { return EDNS0UL }
+func (e *EDNS0_UL) unpack(b []byte) error {
+	if len(b) < 4 {
+		return ErrBuf
+	}
 	e.Lease = uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	return nil
 }
-
-func (e *EDNS0_UL) String() string {
-	return strconv.FormatUint(uint64(e.Lease), 10)
-}
+func (e *EDNS0_UL) String() string { return strconv.FormatUint(uint64(e.Lease), 10) }
 
 // Long Lived Queries: http://tools.ietf.org/html/draft-sekar-dns-llq-01
 // Implemented for completeness, as the EDNS0 type code is assigned.
@@ -369,9 +366,7 @@ type EDNS0_LLQ struct {
 	LeaseLife uint32
 }
 
-func (e *EDNS0_LLQ) Option() uint16 {
-	return EDNS0LLQ
-}
+func (e *EDNS0_LLQ) Option() uint16 { return EDNS0LLQ }
 
 func (e *EDNS0_LLQ) pack() ([]byte, error) {
 	b := make([]byte, 18)
@@ -390,16 +385,20 @@ func (e *EDNS0_LLQ) pack() ([]byte, error) {
 	b[15] = byte(e.LeaseLife >> 16)
 	b[16] = byte(e.LeaseLife >> 8)
 	b[17] = byte(e.LeaseLife)
-	return nil, nil
+	return b, nil
 }
 
-func (e *EDNS0_LLQ) unpack(b []byte) {
+func (e *EDNS0_LLQ) unpack(b []byte) error {
+	if len(b) < 18 {
+		return ErrBuf
+	}
 	e.Version, _ = unpackUint16(b, 0)
 	e.Opcode, _ = unpackUint16(b, 2)
 	e.Error, _ = unpackUint16(b, 4)
 	e.Id = uint64(b[6])<<56 | uint64(b[6+1])<<48 | uint64(b[6+2])<<40 |
 		uint64(b[6+3])<<32 | uint64(b[6+4])<<24 | uint64(b[6+5])<<16 | uint64(b[6+6])<<8 | uint64(b[6+7])
 	e.LeaseLife = uint32(b[14])<<24 | uint32(b[14+1])<<16 | uint32(b[14+2])<<8 | uint32(b[14+3])
+	return nil
 }
 
 func (e *EDNS0_LLQ) String() string {
@@ -414,16 +413,9 @@ type EDNS0_DAU struct {
 	AlgCode []uint8
 }
 
-func (e *EDNS0_DAU) Option() uint16 {
-	return EDNS0DAU
-}
-func (e *EDNS0_DAU) pack() ([]byte, error) {
-	return e.AlgCode, nil
-}
-
-func (e *EDNS0_DAU) unpack(b []byte) {
-	e.AlgCode = b
-}
+func (e *EDNS0_DAU) Option() uint16        { return EDNS0DAU }
+func (e *EDNS0_DAU) pack() ([]byte, error) { return e.AlgCode, nil }
+func (e *EDNS0_DAU) unpack(b []byte) error { e.AlgCode = b; return nil }
 
 func (e *EDNS0_DAU) String() string {
 	s := ""
@@ -435,7 +427,6 @@ func (e *EDNS0_DAU) String() string {
 		}
 	}
 	return s
-
 }
 
 type EDNS0_DHU struct {
@@ -443,16 +434,9 @@ type EDNS0_DHU struct {
 	AlgCode []uint8
 }
 
-func (e *EDNS0_DHU) Option() uint16 {
-	return EDNS0DHU
-}
-func (e *EDNS0_DHU) pack() ([]byte, error) {
-	return e.AlgCode, nil
-}
-
-func (e *EDNS0_DHU) unpack(b []byte) {
-	e.AlgCode = b
-}
+func (e *EDNS0_DHU) Option() uint16        { return EDNS0DHU }
+func (e *EDNS0_DHU) pack() ([]byte, error) { return e.AlgCode, nil }
+func (e *EDNS0_DHU) unpack(b []byte) error { e.AlgCode = b; return nil }
 
 func (e *EDNS0_DHU) String() string {
 	s := ""
@@ -471,16 +455,9 @@ type EDNS0_N3U struct {
 	AlgCode []uint8
 }
 
-func (e *EDNS0_N3U) Option() uint16 {
-	return EDNS0N3U
-}
-func (e *EDNS0_N3U) pack() ([]byte, error) {
-	return e.AlgCode, nil
-}
-
-func (e *EDNS0_N3U) unpack(b []byte) {
-	e.AlgCode = b
-}
+func (e *EDNS0_N3U) Option() uint16        { return EDNS0N3U }
+func (e *EDNS0_N3U) pack() ([]byte, error) { return e.AlgCode, nil }
+func (e *EDNS0_N3U) unpack(b []byte) error { e.AlgCode = b; return nil }
 
 func (e *EDNS0_N3U) String() string {
 	// Re-use the hash map
